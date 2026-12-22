@@ -1,16 +1,25 @@
-"""Single-worker screen and input adapter. The UI never owns device handles."""
+"""Screen and input adapter with thread-affine screen handles. The UI never owns device handles."""
 
 from __future__ import annotations
 
 import io
 import math
 import sys
+import threading
 import time
 
 from PIL import Image
 
+# Maximum encoded widths in pixels. The pointer and frame header keep the
+# original monitor coordinates, independent of scaling and the active crop.
+GAME_WIDTH = 768
+FULL_WIDTH = 1280
+DETAIL_WIDTH = 1440
+JPEG_QUALITY = 88
+
 _POINTER = {"move", "click", "double_click", "right_click", "scroll", "drag"}
 _KEYBOARD = {"hotkey", "key_down", "key_up", "key_hold"}
+KEYBOARD_INPUT = (_KEYBOARD - {"key_up"}) | {"type"}
 _MODS = {"cmd", "alt", "ctrl", "shift"}
 _SPECIAL = _MODS | {
     "enter",
@@ -83,6 +92,39 @@ def _keys(spec):
     return sorted(result, key=lambda k: k not in _MODS)
 
 
+class _EscapeMonitor(threading.Thread):
+    """Watch only Escape's current state, without a keyboard hook or layout lookup."""
+
+    def __init__(self, pressed, callback):
+        super().__init__(daemon=True, name="being-escape")
+        self.pressed, self.callback = pressed, callback
+        self.ready = threading.Event()
+        self.finished = threading.Event()
+        self.failure = None
+
+    def run(self):
+        down = False
+        try:
+            while not self.finished.is_set():
+                current = self.pressed()
+                if current and not down:
+                    self.callback()
+                down = current
+                self.ready.set()
+                self.finished.wait(0.008)
+        except Exception as exc:
+            self.failure = type(exc).__name__
+        finally:
+            self.ready.set()
+
+    def wait(self):
+        if not self.ready.wait(2):
+            raise TimeoutError
+
+    def stop(self):
+        self.finished.set()
+
+
 def install_escape(callback):
     """Only observe Escape. The listener does not swallow or store any keystrokes."""
     from pynput import keyboard
@@ -91,22 +133,37 @@ def install_escape(callback):
         if k == keyboard.Key.esc:
             callback()
 
-    listener = keyboard.Listener(on_press=pressed)
+    if sys.platform == "darwin":
+        from Quartz import CGEventSourceKeyState, kCGEventSourceStateCombinedSessionState
+
+        esc = keyboard.Key.esc.value.vk
+        listener = _EscapeMonitor(
+            lambda: CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, esc), callback
+        )
+    else:
+        listener = keyboard.Listener(on_press=pressed)
     listener.start()
     return listener
 
 
 class Desktop:
-    """Capture and execute on the same worker. Tick regularly, even during network stalls."""
+    """Serialize input and release together. Capture has its own worker."""
 
     def __init__(self, *, clock=time.monotonic):
         self._clock = clock
+        self._screens = threading.local()
         self._screen = self._keyboard = self._mouse = None
         self._deadlines: dict[str, float] = {}
         self._key_codes = {}
         self._buttons = {}
         self.blocked_rect = None
+        self.blocked_point = None
+        self.passive_rect = None
+        self.other_rects = ()
+        self.filtered_capture = None
+        self.capture_excluded = False
         self.focused = False
+        self.owns_keyboard = False
         self.cancelled = lambda: False
         # MSS uses points on macOS, physical pixels on DPI-aware Windows processes.
         self.scale = 1.0
@@ -115,11 +172,21 @@ class Desktop:
     def held_keys(self):
         return sorted(self._deadlines)
 
+    @property
+    def _screen(self):
+        return getattr(self._screens, 'handle', self._shared_screen)
+
+    @_screen.setter
+    def _screen(self, handle):
+        # Externally supplied screen providers may be shared. Native MSS is
+        # always created and closed by its owning worker.
+        self._shared_screen = handle
+
     def _monitor(self):
         if self._screen is None:
             import mss
 
-            self._screen = getattr(mss, "MSS", mss.mss)()
+            self._screens.handle = getattr(mss, "MSS", mss.mss)()
         monitors = self._screen.monitors[1:]
         if not monitors:
             raise RuntimeError("没有可用的主显示器")
@@ -127,20 +194,44 @@ class Desktop:
             (m for m in monitors if m["left"] == m["top"] == 0), monitors[0]
         )
 
-    def _overlay(self):
-        rect = self.blocked_rect
-        if rect is None:
-            return None
-        x, y, w, h = rect
+    def _overlays(self, *, include_passive=False):
         scale = self.scale
-        return (
-            math.floor(x * scale),
-            math.floor(y * scale),
-            math.ceil((x + w) * scale),
-            math.ceil((y + h) * scale),
-        )
+        for rect in (self.blocked_rect, *self.other_rects, self.passive_rect if include_passive else None):
+            if rect is not None:
+                x, y, w, h = rect
+                yield (
+                    math.floor(x * scale),
+                    math.floor(y * scale),
+                    math.ceil((x + w) * scale),
+                    math.ceil((y + h) * scale),
+                )
 
-    def capture(self, max_width: int = 960, crop: tuple | None = None) -> tuple[bytes, int, int]:
+    def _grab(self, region):
+        if self.filtered_capture is not None:
+            # Never retry a failed filtered capture with an unfiltered screen grab.
+            return self.filtered_capture(region)
+        before = tuple(self._overlays(include_passive=True))
+        excluded = self.capture_excluded
+        shot = self._screen.grab(region)
+        image = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+        if excluded and self.capture_excluded:
+            return image
+        # Older Windows versions and some layered windows cannot set display affinity.
+        # Mask in source pixels, including any windows moved while the grab was running.
+        x, y = region["left"], region["top"]
+        sx, sy = image.width / region["width"], image.height / region["height"]
+        for l, t, r, b in set(before).union(self._overlays(include_passive=True)):
+            mask = (
+                max(0, math.floor((l - x) * sx)),
+                max(0, math.floor((t - y) * sy)),
+                min(image.width, math.ceil((r - x) * sx)),
+                min(image.height, math.ceil((b - y) * sy)),
+            )
+            if mask[2] > mask[0] and mask[3] > mask[1]:
+                image.paste((32, 34, 40), mask)
+        return image
+
+    def capture(self, max_width: int = FULL_WIDTH, crop: tuple | None = None) -> tuple[bytes, int, int]:
         """Return JPEG and the uncropped monitor size in the pointer's coordinate system."""
         width = int(_number(max_width, 1, 4096))
         monitor = self._monitor()
@@ -154,21 +245,7 @@ class Desktop:
                 raise Rejected("empty_crop")
         x, y = monitor["left"] + x1, monitor["top"] + y1
         region = dict(left=x, top=y, width=x2 - x1, height=y2 - y1)
-        shot = self._screen.grab(region)
-        # Retina capture may contain several image pixels per pointer point.
-        image = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
-        rect = self._overlay()
-        if rect:
-            l, t, r, b = rect
-            sx, sy = image.width / region["width"], image.height / region["height"]
-            mask = (
-                max(0, math.floor((l - x) * sx)),
-                max(0, math.floor((t - y) * sy)),
-                min(image.width, math.ceil((r - x) * sx)),
-                min(image.height, math.ceil((b - y) * sy)),
-            )
-            if mask[2] > mask[0] and mask[3] > mask[1]:
-                image.paste((32, 34, 40), mask)
+        image = self._grab(region)
         if image.width > width:
             image = image.resize(
                 (width, max(1, round(image.height * width / image.width))),
@@ -176,7 +253,7 @@ class Desktop:
                 reducing_gap=2.0,
             )
         data = io.BytesIO()
-        image.save(data, "JPEG", quality=82)
+        image.save(data, "JPEG", quality=JPEG_QUALITY)
         return data.getvalue(), w, h
 
     def _point(self, x, y):
@@ -191,14 +268,23 @@ class Desktop:
         return monitor["left"] + px, monitor["top"] + py
 
     def _check_point(self, point):
-        rect = self._overlay()
-        if rect and rect[0] <= point[0] < rect[2] and rect[1] <= point[1] < rect[3]:
+        if any(l <= point[0] < r and t <= point[1] < b for l, t, r, b in self._overlays()):
+            self.blocked_point = tuple(math.floor(v / self.scale) for v in point)
             raise Rejected("overlay_blocked")
 
     def _check_running(self):
         if self.cancelled():
             self.release()
             raise Rejected("cancelled")
+        if self.focused:
+            self.release()
+            raise Rejected("overlay_focused")
+
+    def _check_keyboard(self):
+        self._check_running()
+        if self.owns_keyboard:
+            self.release()
+            raise Rejected("target_not_focused")
 
     def _pointer(self, kind, action):
         start = self._point(
@@ -254,10 +340,17 @@ class Desktop:
 
     def _keyboard_init(self):
         if self._keyboard is None:
+            if sys.platform == "darwin" and threading.current_thread() is not threading.main_thread():
+                raise Rejected("keyboard_not_prepared")
             from pynput import keyboard
 
-            self._keyboard = keyboard.Controller()
             self._key_codes = {k: getattr(keyboard.Key, k) for k in _SPECIAL}
+            self._keyboard = keyboard.Controller()
+
+    def prepare_input(self):
+        """Read the keyboard layout on the UI thread before enabling desktop actions."""
+        if sys.platform == "darwin":
+            self._keyboard_init()
 
     def _up(self, keys):
         failed = False
@@ -282,18 +375,21 @@ class Desktop:
         try:
             self.release()
         finally:
-            if self._screen is not None:
-                self._screen.close()
+            self.close_screen()
+
+    def close_screen(self):
+        if self._screen is not None:
+            self._screen.close()
+            if hasattr(self._screens, 'handle'):
+                del self._screens.handle
+            else:
                 self._screen = None
 
     def _press(self, keys, seconds):
         self._keyboard_init()
-        self._check_running()
-        if self.focused:
-            self.release()
-            raise Rejected("overlay_focused")
         until = self._clock() + seconds
         for k in keys:
+            self._check_keyboard()
             if k not in self._deadlines:
                 self._deadlines[k] = until
                 self._keyboard.press(self._key_codes.get(k, k))
@@ -353,8 +449,7 @@ class Desktop:
         previous = pyperclip.paste()
         try:
             pyperclip.copy(text)
-            if self.focused:
-                raise Rejected("overlay_focused")
+            self._check_keyboard()
             self._chord(["cmd" if sys.platform == "darwin" else "ctrl", "v"])
             time.sleep(0.12)
         finally:
@@ -369,10 +464,10 @@ class Desktop:
             self.tick()
             if not isinstance(kind, str):
                 raise Rejected("unsupported_action")
-            if kind != "key_up":
+            if kind in KEYBOARD_INPUT:
+                self._check_keyboard()
+            elif kind not in {"key_up", "wait"}:
                 self._check_running()
-            if self.focused and kind not in _POINTER | {"key_up", "wait"}:
-                raise Rejected("overlay_focused")
             if kind in _POINTER:
                 details = self._pointer(kind, action)
             elif kind in _KEYBOARD:

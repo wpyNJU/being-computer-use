@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 import aiohttp
 from aiohttp import web
 
-from .stream import run_stream
+from .stream import GatewayError, error_packet, run_stream
 
 
 @dataclass(frozen=True, repr=False)
@@ -70,13 +70,26 @@ class Backend:
         headers = {"Authorization": "Bearer " + key} if key else {}
         async with self.http.post(url, allow_redirects=False, headers=headers, **kwargs) as response:
             if response.status != 200:
-                raise ValueError("upstream")
-            return await response.json()
+                raise GatewayError("UPSTREAM_HTTP_ERROR", status=response.status)
+            try:
+                return await response.json()
+            except (aiohttp.ContentTypeError, ValueError, RecursionError):
+                raise GatewayError("INVALID_MODEL_OUTPUT") from None
 
     async def complete(self, system, context, images, *, fast=False):
+        # Legacy clients embed a snapshot of the planner context in goal.
+        # Keep its initial strategy only until a live instruction replaces it.
+        if fast and context.get("guidance") and isinstance(context.get("goal"), str):
+            try:
+                goal = json.loads(context["goal"])
+            except (ValueError, RecursionError):
+                goal = None
+            if isinstance(goal, dict) and "directive" in goal:
+                goal["directive"] = ""
+                context = dict(context, goal=json.dumps(goal, ensure_ascii=False))
         text = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
         if len(text) > 128000 or len(system) > 32000:
-            raise ValueError("context")
+            raise GatewayError("EXECUTION_FAILED" if fast else "INVALID_PLAN")
         parts = [{"type": "text", "text": text}]
         parts.extend(
             {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + im}} for im in images
@@ -94,10 +107,19 @@ class Backend:
             raw = await self._post(
                 self.cfg.base_url.rstrip("/") + "/chat/completions", self.cfg.key, json=payload
             )
-        choice = raw["choices"][0]
-        if choice.get("finish_reason") in ("length", "content_filter"):
-            raise ValueError("incomplete model output")
-        return object_result(choice["message"]["content"])
+        try:
+            choice = raw["choices"][0]
+            if not isinstance(choice, dict):
+                raise ValueError("choice")
+            if choice.get("finish_reason") == "length":
+                raise GatewayError("MODEL_TRUNCATED")
+            if choice.get("finish_reason") == "content_filter":
+                raise GatewayError("MODEL_FILTERED")
+            return object_result(choice["message"]["content"])
+        except GatewayError:
+            raise
+        except (KeyError, IndexError, TypeError, ValueError, RecursionError):
+            raise GatewayError("INVALID_MODEL_OUTPUT") from None
 
 
 def make_app(config: Config):
@@ -120,9 +142,9 @@ def make_app(config: Config):
             await run_stream(ws, backend)
         except (ConnectionError, asyncio.TimeoutError):
             pass
-        except Exception:
+        except Exception as error:
             if not ws.closed:
-                await ws.send_json({"type": "error", "message": "无效的消息或画面"})
+                await ws.send_json(error_packet(error))
         finally:
             await ws.close()
         return ws

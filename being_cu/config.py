@@ -4,11 +4,15 @@ import hashlib
 import ipaddress
 import json
 import os
+import posixpath
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 SERVICES = ("fast", "asr")
-DEFAULTS = {"model": "qwen4-35b-a3b", "asr_model": "whisper-1", "control_enabled": False}
+ASR_HTTP_MODEL = "whisper-1"
+ASR_WS_MODEL = "volc.seedasr.sauc.duration"
+ASR_WS_EXAMPLE = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async"
+DEFAULTS = {"model": "qwen4-35b-a3b", "asr_model": ASR_HTTP_MODEL, "control_enabled": False}
 for _service in SERVICES:
     DEFAULTS.update({_service + "_url": "", _service + "_key": ""})
 
@@ -36,13 +40,33 @@ def validate_url(url):
 
 
 def validate_asr_url(url):
+    # An old dialogue endpoint must never receive ASR audio or consume dialogue credits.
     try:
+        path = posixpath.normpath(unquote(urlsplit(url).path).replace("\\", "/")).lower() + "/"
+    except ValueError:
+        raise UserError("转写地址格式无效。") from None
+    if "/v1/realtime/" in path or "/api/v3/duplex/" in path:
+        raise UserError("全双工地址不能用于纯转写。")
+    try:
+        if url.startswith(("ws://", "wss://")):
+            return validate_url(url)
         if url.startswith(("http://", "https://")):
             validate_url("ws" + url[4:])
             return url
     except UserError:
         pass
-    raise UserError("转写接口需要 HTTPS 地址，本机也支持 http://127.0.0.1。")
+    raise UserError("转写地址需使用 WSS 或 HTTPS，不含凭证、查询串或片段。仅本机允许 WS 或 HTTP。")
+
+
+def default_asr_model(url):
+    return ASR_WS_MODEL if url.startswith(("ws://", "wss://")) else ASR_HTTP_MODEL
+
+
+def resolve_asr_model(url, current):
+    # 1.2.6.1 was the legacy dialogue model, never an SAUC resource ID.
+    if current in ("", "1.2.6.1", ASR_HTTP_MODEL, ASR_WS_MODEL):
+        return default_asr_model(url)
+    return current
 
 
 def normalized(data):
@@ -56,6 +80,7 @@ def normalized(data):
                 (validate_asr_url if name == "asr_url" else validate_url)(value)
             if value or name.endswith(("_url", "_key")):
                 result[name] = value
+    result["asr_model"] = resolve_asr_model(result["asr_url"], result["asr_model"])
     return result
 
 
@@ -73,6 +98,7 @@ class Preferences:
         self.vault = vault
 
     def load(self):
+        self.asr_warning = ""
         cfg = {}
         if self.path.exists():
             try:
@@ -89,7 +115,18 @@ class Preferences:
             cfg[service + "_key"] = ""
             if not url:
                 continue
-            (validate_asr_url if service == "asr" else validate_url)(url)
+            if service == "asr":
+                try:
+                    validate_asr_url(url)
+                except UserError as exc:
+                    # A legacy dialogue URL must not disable the working Qwen gateway.
+                    # Leave the stored settings and credentials untouched until Save.
+                    self.asr_warning = str(exc)
+                    cfg["asr_url"] = ""
+                    cfg["asr_model"] = ASR_HTTP_MODEL
+                    continue
+            else:
+                validate_url(url)
             if os.getenv(f"BEING_{service.upper()}_URL"):
                 cfg[service + "_key"] = os.getenv(f"BEING_{service.upper()}_KEY", "")
             elif service in cfg.get("stored", []):

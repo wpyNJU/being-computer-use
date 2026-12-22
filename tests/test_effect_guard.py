@@ -1,0 +1,203 @@
+"""Offline invariants for the action/observer boundary. No physical I/O."""
+import asyncio
+import time
+from contextlib import AsyncExitStack, asynccontextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock, Mock, patch
+
+from being_cu.brain import Run, Scene, map_action
+from being_cu.diagnostics import BUILD_ID, task_trace
+from being_cu.runtime import Conversation
+
+
+class Effects(IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.ws = AsyncMock()
+        self.link = SimpleNamespace(ws=self.ws, plan=AsyncMock(), receive=AsyncMock())
+        self.device = AsyncMock(return_value={'ok': True})
+        self.run_task = Run(self.link, self.device, Mock(), 'private', {})
+        self.click = dict(action='click', x=500, y=400, expected='private target opens')
+
+    async def fire(self, action=None, **extra):
+        r = self.run_task
+        r.seq += 1
+        r.samples[r.seq] = time.monotonic()
+        r.images[r.seq] = b'before'
+        event = dict(type='action', action=action or self.click, frame_seq=r.seq, **extra)
+        self.outcome = await r._action(self.ws, event, [])
+        return self.ws.send_json.await_args.args[0]
+
+    async def proof(self, screen=b'after', **fields):
+        r = self.run_task
+        proof = dict(step=r.steps, outcome='progress', expected=self.click['expected'],
+                     evidence='target panel absent before, present after', target_changed=True,
+                     before='panel absent', after='panel visible')
+        proof.update(fields)
+        self.link.plan.return_value = dict(decision='continue', verification=proof)
+        self.device.return_value = (screen, 800, 600)
+        with patch('being_cu.brain.asyncio.sleep', AsyncMock()):
+            reply = await r._plan()
+        self.device.return_value = {'ok': True}
+        return reply
+
+    async def test_ack_animation_wrong_target_and_identical_frame_not_progress(self):
+        r = self.run_task
+        self.assertEqual((await self.fire())['effect'], 'unverified')
+        r.monitor.frame(b'clock', time.monotonic())
+        self.assertEqual(r.history[-1]['effect'], 'changed_unverified')
+        for change in (dict(screen=b'before'), dict(step=0), dict(expected='another'),
+                       dict(evidence=' '), dict(target_changed=False), dict(outcome='unknown')):
+            await r._guidance(self.ws, await self.proof(**change))
+            self.assertEqual(r.guard.attempts, 1)
+        await r._guidance(self.ws, await self.proof())
+        self.assertEqual(r.history[-1]['effect'], 'confirmed_progress')
+        self.assertEqual(r.guard.attempts, 0)
+
+    async def test_late_proof_cannot_credit_another_action(self):
+        r = self.run_task
+        await self.fire()
+        old = await self.proof()
+        await self.fire(dict(self.click, x=100))
+        await r._guidance(self.ws, old)
+        self.assertEqual(r.guard.attempts, 2)
+        self.assertEqual(r.history[-1]['effect'], 'unverified')
+
+    async def test_progress_allows_continuous_scrolling(self):
+        r = self.run_task
+        for _ in range(28):
+            self.assertTrue((await self.fire(dict(action='scroll', delta_y=-4, expected=self.click['expected'])))['executed'])
+            await r._guidance(self.ws, await self.proof())
+            self.assertEqual(r.history[-1]['effect'], 'confirmed_progress')
+            self.assertFalse(r.monitor.ready.is_set())
+
+    async def test_rejection_is_not_an_observation(self):
+        self.device.return_value = dict(ok=False, error='overlay_blocked')
+        self.assertEqual((await self.fire())['effect'], 'rejected')
+        self.assertIsNone(self.run_task.guard.pending)
+
+    async def test_same_strategy_during_check_and_fresh_alternative(self):
+        r = self.run_task
+        await self.fire()
+        await self.fire(dict(self.click, x=505))
+        self.assertTrue(r.monitor.ready.is_set())
+        self.assertEqual((await self.fire(dict(self.click, action='double_click')))['effect'], 'blocked_strategy')
+        await r._guidance(self.ws, dict(decision='replan', directive='another route'))
+        self.assertEqual((await self.fire(guidance_revision=0))['effect'], 'stale_guidance')
+        self.assertEqual((await self.fire(guidance_revision=1))['effect'], 'blocked_strategy')
+        self.assertTrue((await self.fire(dict(self.click, x=820), guidance_revision=1))['executed'])
+        self.assertEqual(r.steps, 3)
+
+    async def test_negative_assessment_jitter_and_bounded_retries(self):
+        r = self.run_task
+        await self.fire()
+        await r._guidance(self.ws, await self.proof(outcome='no_progress', target_changed=False))
+        self.assertEqual(r.history[-1]['effect'], 'no_progress')
+        for _ in range(10):
+            self.assertFalse((await self.fire(dict(self.click, x=512)))['executed'])
+        self.assertEqual(self.outcome[0], 'need_human')
+        self.assertEqual(r.steps, 1)
+
+    async def test_loading_survives_unknown_and_does_not_renew_forever(self):
+        r = self.run_task
+        await r._guidance(self.ws, dict(decision='wait'))
+        start = r.guard.loading_since
+        await r._guidance(self.ws, dict(scene='unknown'))
+        self.assertTrue(r.scene.waiting)
+        self.assertEqual((await self.fire())['effect'], 'waiting')
+        self.assertIsNone(r.guard.limit(start+30, True))
+        self.assertEqual(r.guard.limit(start+91, True), 'loading')
+        await r._guidance(self.ws, dict(scene='desktop', decision='continue'))
+        self.assertTrue((await self.fire())['executed'])
+
+    async def test_game_hold_renewal_and_release(self):
+        r = self.run_task
+        r.scene.mode = 'game'
+        for _ in range(64):
+            self.assertTrue((await self.fire(dict(action='key_hold', keys='w', duration_ms=2000)))['executed'])
+        self.assertFalse(r.monitor.ready.is_set())
+        self.assertTrue((await self.fire(dict(action='key_up', keys='all')))['executed'])
+        self.assertIsNone(r.guard.limit(time.monotonic(), False))
+
+    def test_mode_noise_rapid_transition_and_crop(self):
+        scene = Scene()
+        def see(phase, t, **fields):
+            return scene.observe(dict(scene=phase, confidence=.98, evidence='visible', **fields), t)
+        self.assertTrue(see('playing', 1))
+        self.assertFalse(see('desktop', 1.2))
+        self.assertFalse(see('playing', 1.4))
+        self.assertTrue(see('paused', 1.5))
+        self.assertTrue(see('playing', 1.6, game_crop=[0, 0, 500, 500]))
+        self.assertTrue(see('playing', 1.7, game_crop=[500, 500, 1000, 1000]))
+        self.assertFalse(see('playing', 1.8, game_crop=[501, 501, 1000, 1000]))
+        self.assertEqual(map_action(self.click, scene.crop)['x'], 750)
+        self.assertFalse(see('desktop', 2))
+        self.assertTrue(see('desktop', 3))
+
+    async def test_failed_reconnect_cannot_restart_mic(self):
+        r = self.run_task
+        events = []
+        self.device.cancelled.is_set = Mock(return_value=False)
+        chat = Conversation(None, self.device, lambda *event: events.append(event))
+        chat._listen = lambda epoch: asyncio.Event().wait()
+        chat.set_voice(True)
+        r.on_human = chat.wait_for_human
+
+        @asynccontextmanager
+        async def connect():
+            chat.set_voice(True)
+            self.assertIsNone(chat.mic)
+            raise ConnectionError
+            yield
+
+        r.reconnect = connect
+        async with AsyncExitStack() as stack:
+            t = asyncio.create_task(r._let_user_act('manual', stack))
+            async with asyncio.timeout(1):
+                while chat.pending_human is None:
+                    await asyncio.sleep(0)
+            chat.handled(chat.intervention_id)
+            with self.assertRaises(ConnectionError):
+                await t
+        self.assertNotIn(('resume',), events)
+        self.assertIsNone(chat.mic)
+
+    async def test_disconnect_commits_local_execution_before_ack(self):
+        r = self.run_task
+        self.ws.send_json.side_effect = ConnectionResetError
+        with self.assertRaises(ConnectionResetError):
+            await self.fire(action_id='once')
+        self.assertEqual(r.guard.attempts, 1)
+        self.assertFalse(r.history[-1]['ack_delivered'])
+        self.ws.send_json.side_effect = None
+        r.version += 1
+        self.assertEqual((await self.fire(action_id='once'))['effect'], 'duplicate')
+        self.device.assert_awaited_once()
+
+    async def test_false_positive_planner_votes_are_insufficient(self):
+        r = self.run_task
+        await self.fire()
+        for bad in [dict(evidence='计时器变化'), dict(before='timer 1', after='timer 2'),
+                    dict(before='', after='changed'), dict(before='same', after='same')]:
+            await r._guidance(self.ws, await self.proof(**bad))
+            self.assertEqual(r.guard.attempts, 1)
+
+    def test_alternating_weak_pairs_need_dwell(self):
+        s = Scene()
+        phases = ['playing', 'playing', 'desktop', 'desktop'] * 2
+        flips = [s.observe(dict(scene=p, confidence=.7), i/10) for i, p in enumerate(phases)]
+        self.assertEqual(sum(flips), 1)
+        self.assertTrue(s.observe(dict(scene='desktop', confidence=.7), 2))
+
+    async def test_no_sensitive_effects_in_trace(self):
+        with TemporaryDirectory() as folder:
+            with task_trace(folder, 'text'):
+                await self.fire()
+                await self.run_task._guidance(self.ws, await self.proof())
+            data = next(Path(folder).glob('*.jsonl')).read_text()
+            self.assertIn(BUILD_ID, data)
+            self.assertIn('effect_verified', data)
+            self.assertNotIn('private', data)
+            self.assertNotIn('target panel', data)

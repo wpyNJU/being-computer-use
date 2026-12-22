@@ -5,12 +5,13 @@ import base64
 import io
 import json
 from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock, patch
 
 from aiohttp import WSServerHandshakeError, web
 from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
 
-from gateway.server import Config, make_app
+from gateway.server import Backend, Config, make_app
 from gateway.stream import HEADER
 
 
@@ -46,6 +47,7 @@ class AdapterTest(IsolatedAsyncioTestCase):
         self.addCleanup(self.slow_release.set)
         self.addCleanup(self.release.set)
         self.response = {"action": "wait"}
+        self.upstream = None
 
         async def completion(request):
             self.assertEqual(request.headers.get("Authorization"), "Bearer upstream-only")
@@ -53,7 +55,9 @@ class AdapterTest(IsolatedAsyncioTestCase):
             self.calls.put_nowait(payload)
             system = payload["messages"][0]["content"]
             if system == "broken":
-                return web.Response(status=503)
+                return web.Response(status=503, text="private upstream body")
+            if self.upstream is not None:
+                return self.upstream
             if system == "slow":
                 await self.slow_release.wait()
             else:
@@ -110,8 +114,85 @@ class AdapterTest(IsolatedAsyncioTestCase):
                 type="plan", request_id=1, kind="intent", system="test", context={}, images=["not an image"]
             )
         )
-        self.assertEqual((await ws.receive_json(timeout=2))["type"], "error")
+        error = await ws.receive_json(timeout=2)
+        self.assertEqual((error["type"], error["code"], error["request_id"]), ("error", "INVALID_PLAN", 1))
+        self.assertNotIn("not an image", str(error))
         self.assertTrue(self.calls.empty())
+
+    async def test_invalid_frame_reports_only_available_identifiers(self):
+        for frame in (b"short", HEADER.pack(1, 0, 800, 600, 31, 0) + b"private pixels"):
+            with self.subTest(length=len(frame)):
+                ws = await self.connect("/ws/cua")
+                await ws.send_json(start(7))
+                await ws.receive_json(timeout=2)
+                await ws.send_bytes(frame)
+                error = await ws.receive_json(timeout=2)
+                self.assertEqual(error["code"], "INVALID_FRAME")
+                self.assertEqual(error["goal_version"], 7)
+                if len(frame) >= HEADER.size:
+                    self.assertEqual((error["seq"], error["frame_seq"]), (31, 31))
+                else:
+                    self.assertNotIn("seq", error)
+                    self.assertNotIn("frame_seq", error)
+                self.assertNotIn("private", str(error))
+                await ws.close()
+        self.assertTrue(self.calls.empty())
+
+    async def test_model_failures_are_distinct_and_do_not_expose_content(self):
+        ws = await self.connect("/ws/cua")
+        request = dict(type="plan", request_id="p", kind="review", system="private", context={})
+        for reason, code in (
+            ("length", "MODEL_TRUNCATED"),
+            ("content_filter", "MODEL_FILTERED"),
+            ("stop", "INVALID_MODEL_OUTPUT"),
+        ):
+            with self.subTest(reason=reason):
+                choice = {"finish_reason": reason, "message": {"content": "private model text"}}
+                self.upstream = web.json_response({"choices": [choice]})
+                await ws.send_json(request)
+                error = await ws.receive_json(timeout=2)
+                self.assertEqual((error["code"], error["request_id"]), (code, "p"))
+                self.assertNotIn("private", str(error))
+        for malformed in (web.json_response({"choices": []}), web.Response(text="private non-JSON response")):
+            self.upstream = malformed
+            await ws.send_json(request)
+            error = await ws.receive_json(timeout=2)
+            self.assertEqual(error["code"], "INVALID_MODEL_OUTPUT")
+            self.assertNotIn("private", str(error))
+
+    async def test_execution_error_includes_frame_and_only_integer_http_status(self):
+        self.upstream = web.Response(status=429, text="private rate limit details")
+        ws = await self.connect("/ws/cua")
+        await ws.send_json(start(3))
+        await ws.receive_json(timeout=2)
+        await ws.send_bytes(packet(42))
+        error = await ws.receive_json(timeout=2)
+        self.assertEqual((error["code"], error["status"]), ("UPSTREAM_HTTP_ERROR", 429))
+        self.assertEqual((error["goal_version"], error["seq"], error["frame_seq"]), (3, 42, 42))
+        self.assertNotIn("request_id", error)
+        self.assertNotIn("private", str(error))
+        await ws.close()
+
+    async def test_timeout_and_unexpected_failure_identify_request_stage(self):
+        for exception, suffix in ((TimeoutError, "TIMEOUT"), (RuntimeError, "FAILED")):
+            with self.subTest(suffix=suffix), patch.object(
+                Backend, "_post", AsyncMock(side_effect=exception("private upstream detail"))
+            ):
+                ws = await self.connect("/ws/cua")
+                await ws.send_json(start(7))
+                await ws.receive_json(timeout=2)
+                await ws.send_json(dict(type="plan", request_id=0, kind="intent", system="test", context={}))
+                plan = await ws.receive_json(timeout=2)
+                self.assertEqual((plan["request_id"], plan["code"]), (0, "PLANNING_" + suffix))
+                await ws.send_bytes(packet(9))
+                execution = await ws.receive_json(timeout=2)
+                self.assertEqual(execution["code"], "EXECUTION_" + suffix)
+                self.assertEqual((execution["goal_version"], execution["frame_seq"], execution["seq"]), (7, 9, 9))
+                for error in (execution, plan):
+                    self.assertEqual(error["type"], "error")
+                    self.assertNotIn("private", str(error))
+                    self.assertNotIn("status", error)
+                await ws.close()
 
     async def test_fast_requires_matching_ack_and_fresh_frame(self):
         ws = await self.connect("/ws/cua")
@@ -163,6 +244,8 @@ class AdapterTest(IsolatedAsyncioTestCase):
         await ws.send_bytes(packet(1))
         response = await ws.receive_json(timeout=2)
         self.assertEqual(response["type"], "error")
+        self.assertEqual(response["code"], "INVALID_ACTION")
+        self.assertEqual((response["goal_version"], response["frame_seq"], response["seq"]), (1, 1, 1))
         self.assertNotIn("discard", str(response))
         await ws.close()
 
@@ -191,6 +274,8 @@ class AdapterTest(IsolatedAsyncioTestCase):
         await ws.send_json(dict(type="plan", request_id="err", kind="intent", system="broken", context={}))
         err = await ws.receive_json(timeout=2)
         self.assertEqual((err["type"], err["request_id"]), ("error", "err"))
+        self.assertEqual((err["code"], err["status"]), ("UPSTREAM_HTTP_ERROR", 503))
+        self.assertNotIn("private", str(err))
         self.slow_release.set()
         await ws.send_bytes(packet(1))
         self.assertEqual((await ws.receive_json(timeout=2))["type"], "action")
@@ -207,7 +292,8 @@ class AdapterTest(IsolatedAsyncioTestCase):
             await ws.send_bytes(packet(n))
         request = dict(type="plan", request_id="r", kind="plan", context={}, system="verify")
         await ws.send_json(dict(request, frame_seqs=[1]))
-        self.assertEqual((await ws.receive_json(timeout=2))["type"], "error")
+        error = await ws.receive_json(timeout=2)
+        self.assertEqual((error["type"], error["code"], error["request_id"]), ("error", "FRAME_EXPIRED", "r"))
         await ws.send_json(dict(request, frame_seqs=[2, 17]))
         self.assertEqual((await ws.receive_json(timeout=2))["type"], "plan_result")
         parts = self.calls.get_nowait()["messages"][1]["content"]

@@ -2,13 +2,17 @@
 
 import io
 import sys
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from PIL import Image
 
-from being_cu.desktop import Desktop, install_escape
+from being_cu.desktop import Desktop, Rejected, install_escape
+from being_cu.config import UserError
+from being_cu.runtime import validate_desktop_access
 
 
 class DesktopTests(unittest.TestCase):
@@ -39,6 +43,71 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(im.size, (480, 320))
         self.assertLess(im.getpixel((30, 60))[0], 70)
         self.assertGreater(im.getpixel((130, 60))[0], 230)
+
+    def test_filtered_full_frame_and_zoom_show_native_pixels_behind_windows(self):
+        self.d.blocked_rect = (400, 300, 100, 100)
+        self.d.other_rects = ((700, 400, 100, 100),)
+        source = self.d.filtered_capture = MagicMock()
+        source.side_effect = lambda r: Image.new("RGB", (r["width"] * 2, r["height"] * 2), "red")
+        for crop, region in (
+            (None, self.main),
+            ((250, 250, 750, 750), dict(left=300, top=200, width=600, height=400)),
+        ):
+            with self.subTest(crop=crop):
+                data, w, h = self.d.capture(2400, crop)
+                source.assert_called_with(region)
+                self.assertEqual((w, h), (1200, 800))
+                with Image.open(io.BytesIO(data)) as image:
+                    self.assertEqual(image.size, (region["width"] * 2, region["height"] * 2))
+                    for x, y in ((450, 350), (750, 450)):
+                        pixel = ((x - region["left"]) * 2, (y - region["top"]) * 2)
+                        self.assertGreater(image.getpixel(pixel)[0], 230)
+        self.d._screen.grab.assert_not_called()
+        self.assertEqual(self.action("click", x=375, y=438)["error"], "overlay_blocked")
+
+    def test_filtered_capture_failure_never_retries_unfiltered(self):
+        self.d.filtered_capture = MagicMock(side_effect=RuntimeError("filtered capture failed"))
+        for crop in (None, (250, 250, 750, 750)):
+            with self.subTest(crop=crop), self.assertRaisesRegex(RuntimeError, "filtered capture failed"):
+                self.d.capture(crop=crop)
+        self.d._screen.grab.assert_not_called()
+
+    def test_other_windows_mask_both_positions_during_grab_and_block_input(self):
+        self.d.scale = 2
+        self.d.other_rects = ((200, 180, 40, 40),)
+
+        def grab(region):
+            self.d.other_rects = ((280, 180, 40, 40),)
+            return SimpleNamespace(size=(1200, 800), bgra=b"\x10\x10\xff\xff" * (1200 * 800))
+
+        self.d._screen.grab.side_effect = grab
+        data, _, _ = self.d.capture(1200)
+        with Image.open(io.BytesIO(data)) as image:
+            for x in (440, 600):
+                self.assertLess(image.getpixel((x, 400))[0], 70)
+            self.assertGreater(image.getpixel((520, 400))[0], 230)
+        self.assertEqual(self.action("click", x=500, y=500)["error"], "overlay_blocked")
+        drag = self.action("drag", x=400, y=500, x2=600, y2=500)
+        self.assertEqual(drag["error"], "overlay_blocked")
+        self.mouse.click.assert_not_called()
+        self.mouse.press.assert_not_called()
+
+    def test_affinity_must_hold_through_entire_grab_to_skip_mask(self):
+        self.d.other_rects = ((560, 360, 80, 80),)
+        shot = SimpleNamespace(size=(1200, 800), bgra=b"\x10\x10\xff\xff" * (1200 * 800))
+        self.d.capture_excluded = True
+        self.d._screen.grab.return_value = shot
+        self.assertGreater(self.d._grab(self.main).getpixel((600, 400))[0], 230)
+        self.assertEqual(self.action("click", x=500, y=500)["error"], "overlay_blocked")
+
+        def change_affinity(region):
+            self.d.capture_excluded = not self.d.capture_excluded
+            return shot
+
+        self.d._screen.grab.side_effect = change_affinity
+        for initial in (True, False):
+            self.d.capture_excluded = initial
+            self.assertLess(self.d._grab(self.main).getpixel((600, 400))[0], 70)
 
     def test_empty_crop_never_exposes_full_display(self):
         for rect in ((0, 0, 0, 600), (1, 2, 3), (-1, 0, 80, 80), (1, 1, float("nan"), 1)):
@@ -87,6 +156,44 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.action("key_up", keys="left")["held_keys"], ["up"])
         self.assertEqual(self.action("key_up", keys="all")["held_keys"], [])
 
+    def test_keyboard_ownership_allows_pointer_refocus_but_blocks_typing(self):
+        self.action("key_down", keys="j")
+        self.d.owns_keyboard = True
+        self.assertTrue(self.action("click", x=500, y=500)["ok"])
+        self.mouse.click.assert_called_once_with("left", 1)
+        clipboard = MagicMock()
+        with patch.dict(sys.modules, {"pyperclip": clipboard}):
+            for kind in ("type", "hotkey", "key_down", "key_hold"):
+                result = self.action(kind, text="hello", keys="a")
+                self.assertEqual(result["error"], "target_not_focused")
+                self.assertEqual(result["held_keys"], [])
+        clipboard.paste.assert_not_called()
+        clipboard.copy.assert_not_called()
+        self.keyboard.press.assert_called_once_with("j")
+        self.keyboard.release.assert_called_once_with("j")
+        self.d.owns_keyboard = False
+        self.assertTrue(self.action("key_down", keys="a")["ok"])
+        self.d.owns_keyboard = True
+        self.assertEqual(self.action("key_up", keys="all")["held_keys"], [])
+        self.keyboard.release.assert_called_with("a")
+
+    def test_editing_overlay_blocks_pointer_and_keyboard_and_releases_held_keys(self):
+        self.action("key_down", keys="j")
+        self.d.focused = self.d.owns_keyboard = True
+        self.assertEqual(self.action("click", x=500, y=500)["error"], "overlay_focused")
+        self.assertEqual(self.action("hotkey", keys="a")["error"], "overlay_focused")
+        self.mouse.click.assert_not_called()
+        self.keyboard.release.assert_called_once_with("j")
+        self.assertEqual(self.d.held_keys, [])
+
+    def test_keyboard_focus_change_during_chord_releases_modifier(self):
+        self.keyboard.press.side_effect = lambda key: setattr(self.d, "owns_keyboard", True)
+        result = self.action("hotkey", keys="ctrl+a")
+        self.assertEqual(result["error"], "target_not_focused")
+        self.assertEqual(result["held_keys"], [])
+        self.keyboard.press.assert_called_once_with("ctrl")
+        self.keyboard.release.assert_called_once_with("ctrl")
+
     def test_reject_unsupported_input(self):
         for keys in ("cmd+q", "ctrl+alt+delete", "shift+delete", "esc", "a+bad", "abc", "cmd"):
             self.assertFalse(self.action("hotkey", keys=keys)["ok"])
@@ -125,7 +232,9 @@ class DesktopTests(unittest.TestCase):
     def test_global_stop(self):
         callback = MagicMock()
         keyboard = MagicMock()
-        with patch.dict(sys.modules, {"pynput": SimpleNamespace(keyboard=keyboard)}):
+        with patch.dict(sys.modules, {"pynput": SimpleNamespace(keyboard=keyboard)}), patch.object(
+            sys, "platform", "win32"
+        ):
             listener = install_escape(callback)
         fn = keyboard.Listener.call_args.kwargs["on_press"]
         fn("a")
@@ -133,6 +242,70 @@ class DesktopTests(unittest.TestCase):
         fn(keyboard.Key.esc)
         callback.assert_called_once()
         listener.start.assert_called_once()
+
+    def test_mac_keyboard_is_prepared_once_on_the_main_thread(self):
+        keyboard = MagicMock()
+        calls = []
+        keyboard.Controller.side_effect = lambda: calls.append(threading.current_thread()) or MagicMock()
+        desktop = Desktop()
+        with patch.dict(sys.modules, {"pynput": SimpleNamespace(keyboard=keyboard)}), patch.object(
+            sys, "platform", "darwin"
+        ), ThreadPoolExecutor(1) as worker:
+            with self.assertRaisesRegex(Rejected, "keyboard_not_prepared"):
+                worker.submit(desktop._keyboard_init).result()
+            desktop.prepare_input()
+            worker.submit(desktop._keyboard_init).result()
+        self.assertEqual(calls, [threading.main_thread()])
+
+    def test_mac_grants_are_checked_individually(self):
+        ax, quartz = MagicMock(), MagicMock()
+        with patch.dict(sys.modules, {"HIServices": ax, "Quartz": quartz}), patch(
+            "being_cu.runtime.platform.system", return_value="Darwin"
+        ), patch("being_cu.runtime.platform.mac_ver", return_value=("27.3", (), "")):
+            ax.AXIsProcessTrusted.return_value = False
+            quartz.CGPreflightListenEventAccess.return_value = False
+            quartz.CGPreflightScreenCaptureAccess.return_value = False
+            with self.assertRaisesRegex(UserError, "系统与 App 保护覆盖、输入监控、录屏与系统录音"):
+                validate_desktop_access()
+            ax.AXIsProcessTrusted.return_value = True
+            quartz.CGPreflightScreenCaptureAccess.return_value = True
+            with self.assertRaisesRegex(UserError, "使用输入监控。"):
+                validate_desktop_access()
+            quartz.CGPreflightListenEventAccess.return_value = True
+            validate_desktop_access()
+
+    def test_mac_escape_checks_only_esc_and_triggers_once_per_press(self):
+        delivered = threading.Event()
+        keys = []
+        states = iter([False, True, True, False, True])
+
+        def sample(source, code):
+            keys.append((source, code))
+            return next(states, False)
+
+        calls = []
+        def callback():
+            calls.append(1)
+            if len(calls) == 2:
+                delivered.set()
+
+        quartz = SimpleNamespace(CGEventSourceKeyState=sample, kCGEventSourceStateCombinedSessionState=0)
+        keyboard = MagicMock()
+        keyboard.Key.esc.value.vk = 53
+        with patch.dict(sys.modules, {"pynput": SimpleNamespace(keyboard=keyboard), "Quartz": quartz}), patch.object(
+            sys, "platform", "darwin"
+        ):
+            listener = install_escape(callback)
+            try:
+                listener.wait()
+                self.assertTrue(delivered.wait(1))
+            finally:
+                listener.stop()
+                listener.join(1)
+        self.assertFalse(listener.is_alive())
+        self.assertEqual(calls, [1, 1])
+        self.assertEqual(set(keys), {(0, 53)})
+        keyboard.Listener.assert_not_called()
 
 
 if __name__ == "__main__":

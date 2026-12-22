@@ -1,8 +1,9 @@
 """Being floating control surface. All widgets live on the Qt GUI thread."""
 
 import math
+import os
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QIcon,
@@ -12,36 +13,33 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
     QRadialGradient,
-    QTextOption,
 )
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMenu,
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
+from .config import ASR_WS_EXAMPLE, UserError, normalized, resolve_asr_model
+from .diagnostics import KEEP_TASKS
+from .notices import Intervention, Notice, TakeoverBar
+
+
 _ICONS = {
     "settings": '<circle cx="12" cy="12" r="3"/><path d="M9 4l.6-2h4.8l.6 2 2.2 1.3 2-.5 2.4 4.1-1.5 1.6v3l1.5 1.6-2.4 4.1-2-.5L15 20l-.6 2H9.6L9 20l-2.2-1.3-2 .5-2.4-4.1 1.5-1.6v-3L2.4 8.9l2.4-4.1 2 .5Z"/>',
-    "collapse": '<path d="M5 12h14"/>',
-    "expand": '<path d="m6 9 6 6 6-6"/>',
     "close": '<path d="m6 6 12 12M6 18 18 6"/>',
     "mic": '<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1m-7 7v4m-3 0h6"/>',
-    "mute": '<path d="M15 9V5a3 3 0 0 0-6 0v1m0 4v1a3 3 0 0 0 4 3M5 10v1a7 7 0 0 0 11.8 5m2.2-4v-2m-7 8v3m-3 0h6M3 3l18 18"/>',
     "keyboard": '<rect x="1" y="5" width="22" height="14" rx="3"/><path d="M5 9h.1M9.5 9h.1m4.8 0h.1m4.4 0h.1M5 12h.1M9.5 12h.1m4.8 0h.1m4.4 0h.1M8 15h8"/>',
-    "send": '<path d="M12 20V4M5 11l7-7 7 7" stroke-width="2.4"/>',
-    "stop": '<rect x="6" y="6" width="12" height="12" rx="2" fill="#ff9eaa"/>',
-    "back": '<path d="M20 12H4m7-7-7 7 7 7"/>',
     "logo": """<defs><linearGradient id="g" x2="0.85" y2="1">
       <stop stop-color="#96f5ec"/><stop offset=".5" stop-color="#98bcff"/>
       <stop offset="1" stop-color="#baa1ff"/></linearGradient></defs>
@@ -63,7 +61,7 @@ def _icon(name, color="#c2c6d3"):
     return QIcon(image)
 
 
-def _button(name, tip, callback, text="", color="#c2c6d3", size=17):
+def _button(name, tip, callback, text="", color="#c2c6d3", size=16):
     b = QPushButton(_icon(name, color), text)
     b.setIconSize(QSize(size, size))
     b.setAccessibleName(tip)
@@ -71,7 +69,7 @@ def _button(name, tip, callback, text="", color="#c2c6d3", size=17):
     b.setCursor(Qt.PointingHandCursor)
     b.setFocusPolicy(Qt.NoFocus)
     b.clicked.connect(callback)
-    b.setFixedSize(76 if text else 30, 30)
+    b.setFixedSize(62 if text else 26, 26)
     return b
 
 
@@ -80,50 +78,6 @@ def _layout(parent, kind=QVBoxLayout, gap=0):
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(gap)
     return layout
-
-
-class _Ribbon(QWidget):
-    """Idle artwork drawn once at display scale. It is not a simulated audio meter."""
-
-    def __init__(self):
-        super().__init__()
-        self.setFixedHeight(76)
-        self.cache = None
-
-    def paintEvent(self, event):
-        scale = self.devicePixelRatioF()
-        if (
-            not self.cache
-            or self.cache.devicePixelRatio() != scale
-            or self.cache.width() != round(self.width() * scale)
-        ):
-            w, h = self.width(), self.height()
-            self.cache = QPixmap(round(w * scale), round(h * scale))
-            self.cache.setDevicePixelRatio(scale)
-            self.cache.fill(Qt.transparent)
-            p = QPainter(self.cache)
-            p.setRenderHint(QPainter.Antialiasing)
-            for i, palette in enumerate(
-                (("#8affed", "#778dfc", "#bdadff"), ("#a2daff", "#c6b4ff", "#73e5e9"))
-            ):
-                grad = QLinearGradient(0, 0, w, 0)
-                for f, c in zip((0, 0.16, 0.5, 0.84, 1), ("transparent", *palette, "transparent")):
-                    grad.setColorAt(f, QColor(c))
-                p.setPen(QPen(grad, 0.8))
-                for row in range(23):
-                    phase = row / 22
-                    p.setOpacity(0.23 + 0.42 * phase)
-                    path = QPainterPath()
-                    for col in range(121):
-                        x = col / 120
-                        y = h / 2 + math.sin(x * math.pi) ** 1.7 * (
-                            25 * math.sin(11 * x + 1.5 * phase + 2.2 * i)
-                            + 10 * math.cos(18 * x - phase + i)
-                        )
-                        (path.lineTo if col else path.moveTo)(w * x, y)
-                    p.drawPath(path)
-            p.end()
-        QPainter(self).drawPixmap(0, 0, self.cache)
 
 
 class _Meter(QWidget):
@@ -146,72 +100,18 @@ class _Meter(QWidget):
             p.drawLine(QPointF(x, 12 - height), QPointF(x, 12 + height))
 
 
-class _Message(QTextEdit):
-    """Read-only, selectable plain text. Long unbroken strings wrap, too."""
-
-    def __init__(self, text, role):
-        super().__init__()
-        self.setReadOnly(True)
-        self.setFocusPolicy(Qt.NoFocus)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
-        self.document().setDocumentMargin(0)
-        if role == "user":
-            style = "background:#333b54; color:#eef1ff; border-radius:14px; padding:9px 13px;"
-        elif role == "system":
-            style = "color:#ffb4a8; font-size:13px; padding:3px;"
-        else:
-            style = "color:#edf0f8; padding:2px;"
-        self.setStyleSheet(style)
-        self.setPlainText(text)
-        self.role = role
-
-    def fit(self):
-        self.ensurePolished()
-        width = 315
-        if self.role == "user":
-            measure = self.fontMetrics().horizontalAdvance
-            width = min(305, max(50, max(map(measure, self.toPlainText().split("\n"))) + 32))
-        self.setFixedWidth(width)
-        margins = self.contentsMargins()
-        self.document().setTextWidth(width - margins.left() - margins.right())
-        self.setFixedHeight(
-            math.ceil(self.document().size().height()) + margins.top() + margins.bottom() + 2
-        )
-
-    def wheelEvent(self, event):
-        event.ignore()
-
-    def contextMenuEvent(self, event):
-        menu = QMenu(self)
-        menu.setStyleSheet(
-            "QMenu{background:#252733;color:white;padding:6px} QMenu::item:selected{background:#404961}"
-        )
-        selected = self.textCursor().hasSelection()
-        copy = menu.addAction("复制所选" if selected else "复制消息")
-        if menu.exec(event.globalPos()) == copy:
-            if selected:
-                self.copy()
-            else:
-                QApplication.clipboard().setText(self.toPlainText())
-        menu.deleteLater()
-
-
 _STYLE = """
-QWidget { color:#eceff9; font-size:14px; }
+QWidget { color:#eceff9; font-size:13px; }
 QFrame, QScrollArea, QLineEdit, QPushButton { border:none; background:transparent; }
 QPushButton { border-radius:10px; color:#d1d7e6; }
 QPushButton:hover { background:#20ffffff; }
 QPushButton:pressed { background:#33ffffff; }
-QPushButton#send, QPushButton#save { background:#b8e7de; color:#122c2e; font-weight:600; }
-QPushButton#send:hover, QPushButton#save:hover { background:#d1fff2; }
-QPushButton#send:disabled { background:#363d50; }
-QPushButton#stop { background:#4c2f3e; }
-QPushButton#stop:hover { background:#683a4b; }
-QLineEdit { color:#f8faff; selection-background-color:#486585; }
-QFrame#bar { background:#222633; border-radius:17px; border:1px solid #42485a; }
-QFrame#bar[voice="true"] { border:1px solid #497570; background:#1e3236; }
+QPushButton#save { background:#b8e7de; color:#122c2e; font-weight:600; }
+QLineEdit { color:#f8faff; selection-background-color:#486585; placeholder-text-color:#a9b5ce; }
+QDialog { background:#191e2d; }
+QPushButton#voice { background:#243c45; border-radius:14px; }
+QPushButton#voice:hover { background:#31505c; }
+QPushButton#quit:hover { color:#ffb8b8; background:#542d3a; }
 QLineEdit[field="true"] { padding:5px 8px; background:#222633; border:1px solid #404655; border-radius:8px; }
 QLineEdit[field="true"]:focus { border-color:#8edbcd; }
 QScrollBar:vertical { background:transparent; width:5px; margin:0; }
@@ -223,10 +123,15 @@ QToolTip { background:#2e3444; color:white; padding:4px; border:0; }
 
 
 class Overlay(QWidget):
+    WIDTH = 324
+    HEIGHT = 64
+
+    handled = Signal(int)
     submitted = Signal(str)
     voice_changed = Signal(bool)
     stop_requested = Signal()
     settings_saved = Signal(dict)
+    logs_requested = Signal()
     quit_requested = Signal()
     input_focus_changed = Signal(bool)
 
@@ -243,98 +148,67 @@ class Overlay(QWidget):
         self.setFocusPolicy(Qt.NoFocus)
         self._settings = settings.copy()
         self._drag = None
-        self._compact = self._voice = self._busy = self._configuring = False
+        self._voice = self._busy = self._configuring = False
+        self._pending = None
+        self._last_input = ""
+        self._goal = ""
         self._status = "就绪"
-        self._outer = _layout(self)
-        self._outer.setContentsMargins(22, 18, 22, 22)
-
-        header = QWidget()
-        header.setFixedHeight(34)
-        row = _layout(header, QHBoxLayout, 2)
-        logo = QLabel()
-        logo.setPixmap(_icon("logo").pixmap(QSize(25, 25), self.devicePixelRatioF()))
-        row.addWidget(logo)
-        row.addSpacing(5)
-        self.title = QLabel("Being")
-        self.title.setStyleSheet("font-size:18px; font-weight:650; letter-spacing:-0.5px")
-        row.addWidget(self.title)
-        row.addSpacing(10)
-        self.dot = QLabel()
-        self.dot.setFixedSize(7, 7)
-        row.addWidget(self.dot)
-        row.addSpacing(4)
-        self.info = QLabel()
-        self.info.setStyleSheet("color:#b5bfce;font-size:12px;")
-        self.info.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        row.addWidget(self.info, 1)
-        self.stop = _button("stop", "停止任务 (Esc)", self.stop_requested.emit)
-        self.stop.setObjectName("stop")
-        self.stop.hide()
-        row.addWidget(self.stop)
-        self.gear = _button("settings", "连接与权限", self.show_settings)
-        self.fold = _button("collapse", "收起", self._toggle_compact)
-        row.addWidget(self.gear)
-        row.addWidget(self.fold)
-        row.addWidget(_button("close", "退出 Being", self.quit_requested.emit))
-        self._outer.addWidget(header)
-
-        self.ribbon = _Ribbon()
-        self._outer.addWidget(self.ribbon)
-        self.log = QScrollArea()
-        self.log.setWidgetResizable(True)
-        self.log.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.log.viewport().setAutoFillBackground(False)
-        content = QWidget()
-        self.rows = _layout(content, gap=12)
-        self._row_heights = []
-        self.rows.setContentsMargins(1, 13, 7, 17)
-        self.rows.setAlignment(Qt.AlignTop)
-        self.log.setWidget(content)
-        self.log.verticalScrollBar().rangeChanged.connect(self._scroll_end)
-        content.setAutoFillBackground(False)
-        self._outer.addWidget(self.log)
         self._build_bar()
         self._build_settings()
-        self._refresh()
+        self.notice = Notice(self)
+        self.takeover = TakeoverBar(self)
+        self.intervention = Intervention(self)
+        self.intervention.handled.connect(self._handled)
+        self.intervention.stop.connect(self.stop_requested.emit)
+        self.setFixedSize(self.WIDTH, self.HEIGHT)
         area = self.screen().availableGeometry()
         self.move(area.right() - self.width() - 15, area.top() + 12)
         QApplication.instance().focusChanged.connect(self._focus_change)
 
     def _build_bar(self):
-        self.bar = QFrame()
-        self.bar.setObjectName("bar")
-        self.bar.setFixedHeight(52)
-        row = _layout(self.bar, QHBoxLayout, 8)
-        row.setContentsMargins(4, 0, 9, 0)
-        self.mode = _button("mic", "切换输入模式", self._toggle_voice, "语音")
+        row = _layout(self, QHBoxLayout, 3)
+        row.setContentsMargins(17, 10, 15, 10)
+        self.mode = _button("mic", "切换到语音模式", self._toggle_voice, color="#9ceade", size=17)
+        self.mode.setObjectName("voice")
+        self.mode.setFixedSize(30, 30)
         row.addWidget(self.mode)
-        line = QFrame()
-        line.setFixedSize(1, 19)
-        line.setStyleSheet("background:#464d5e;")
-        row.addWidget(line)
+        row.addSpacing(5)
         self.entry = QLineEdit()
         self.entry.setFocusPolicy(Qt.ClickFocus)
         self.entry.setAccessibleName("文字指令")
         self.entry.setPlaceholderText("输入任务或问题…")
         self.entry.setMaxLength(6000)
+        self.entry.setMinimumWidth(0)
+        self.entry.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.entry.returnPressed.connect(self._submit)
         row.addWidget(self.entry, 1)
-        self.listening = QLabel("语音输入")
-        self.listening.setStyleSheet("color:#a3f5df; font-size:13px")
-        row.addWidget(self.listening, 1)
         self.meter = _Meter()
+        self.listening = QLabel("正在聆听")
+        self.listening.setTextFormat(Qt.PlainText)
+        self.listening.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.listening.setStyleSheet("color:#b4e8e2; font-size:12px;")
         row.addWidget(self.meter)
-        self.send = _button("send", "发送 (Enter)", self._submit, color="#193737", size=20)
-        self.send.setObjectName("send")
-        self.send.setFixedSize(34, 34)
-        self.send.setEnabled(False)
-        self.entry.textChanged.connect(lambda text: self.send.setEnabled(bool(text.strip())))
-        row.addWidget(self.send)
-        self.mute = _button("mute", "结束语音输入", self._toggle_voice, color="#ffb0ac")
-        row.addWidget(self.mute)
-        self._outer.addWidget(self.bar)
+        row.addWidget(self.listening, 1)
+        self.meter.hide()
+        self.listening.hide()
+        divider = QFrame()
+        divider.setFixedSize(1, 15)
+        divider.setStyleSheet("background:#42495c;")
+        row.addWidget(divider)
+        row.addSpacing(1)
+        self.gear = _button("settings", "连接与权限", self.show_settings, size=16)
+        self.quit = _button("close", "退出 Being", self.quit_requested.emit)
+        self.quit.setObjectName("quit")
+        row.addWidget(self.gear)
+        row.addWidget(self.quit)
 
     def _build_settings(self):
+        self.settings_window = QDialog(self, Qt.Tool | Qt.WindowStaysOnTopHint | Qt.WindowCloseButtonHint)
+        self.settings_window.setWindowTitle("Being · 连接与权限")
+        self.settings_window.setFixedSize(358, min(478, self.screen().availableGeometry().height() - 45))
+        self.settings_window.rejected.connect(self._cancel)
+        outer = _layout(self.settings_window)
+        outer.setContentsMargins(18, 5, 18, 16)
         self.panel = QScrollArea()
         self.panel.setWidgetResizable(True)
         self.panel.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -357,10 +231,20 @@ class Overlay(QWidget):
             return edit
 
         for service, title, example in (
-            ("fast", "Qwen4 快慢脑共享网关", "wss://host/ws/cua"),
-            ("asr", "语音转写  ·  桌面直连", "http://127.0.0.1:8001/v1/audio/transcriptions"),
+            ("fast", "Qwen4 执行与规划网关", "wss://host/ws/cua"),
+            ("asr", "豆包纯转写 WSS 或 HTTPS 文件转写", ASR_WS_EXAMPLE),
         ):
-            form.addWidget(QLabel(title))
+            header = QHBoxLayout()
+            header.addWidget(QLabel(title), 1)
+            if service == "asr":
+                self.asr_example = QPushButton("填入示例")
+                self.asr_example.setStyleSheet("font-size:12px; color:#a6deea;")
+                self.asr_example.setToolTip(ASR_WS_EXAMPLE)
+                self.asr_example.setCursor(Qt.PointingHandCursor)
+                self.asr_example.setAutoDefault(False)
+                self.asr_example.clicked.connect(self._fill_asr_example)
+                header.addWidget(self.asr_example)
+            form.addLayout(header)
             url = field(service + "_url", example)
             url.setAccessibleName(title + "地址")
             form.addWidget(url)
@@ -370,13 +254,15 @@ class Overlay(QWidget):
             url.textEdited.connect(lambda _text, target=key: target.clear())
             form.addSpacing(4)
         names = QHBoxLayout()
-        for model, label in (("model", "快慢脑模型"), ("asr_model", "转写模型")):
+        self.asr_model_label = QLabel("转写模型")
+        for model, label in (("model", QLabel("执行与规划模型")), ("asr_model", self.asr_model_label)):
             box = QVBoxLayout()
-            box.addWidget(QLabel(label))
-            box.addWidget(field(model, label))
-            names.addLayout(box)
+            box.addWidget(label)
+            box.addWidget(field(model, label.text()))
+            names.addLayout(box, 3 if model == "asr_model" else 2)
         form.addLayout(names)
-        hint = QLabel("快慢脑实际使用的模型由网关配置决定。")
+        self.fields["asr_url"].textChanged.connect(self._asr_url_changed)
+        hint = QLabel("执行与规划共用网关配置的模型。")
         hint.setStyleSheet("color:#acb6c8; font-size:12px")
         form.addWidget(hint)
         self.allow = QCheckBox("允许查看屏幕并控制鼠标和键盘")
@@ -389,10 +275,18 @@ class Overlay(QWidget):
         note.setStyleSheet("color:#acb6c8; font-size:12px")
         form.addWidget(note)
         form.addStretch()
-        self._outer.addWidget(self.panel)
+        outer.addWidget(self.panel)
         self.actions = QWidget()
         row = _layout(self.actions, QHBoxLayout, 10)
         row.setContentsMargins(0, 10, 0, 0)
+        logs = QPushButton("任务日志")
+        logs.setToolTip(f"查看最近 {KEEP_TASKS} 次任务的本地日志")
+        logs.setStyleSheet("color:#a6deea; font-size:12px;")
+        logs.setCursor(Qt.PointingHandCursor)
+        logs.setFixedSize(60, 34)
+        logs.setAutoDefault(False)
+        logs.clicked.connect(self.logs_requested.emit)
+        row.addWidget(logs)
         self.error = QLabel()
         self.error.setWordWrap(True)
         self.error.setStyleSheet("color:#ffb4a8;font-size:12px")
@@ -404,112 +298,112 @@ class Overlay(QWidget):
             b.setCursor(Qt.PointingHandCursor)
             row.addWidget(b)
         b.setObjectName("save")
-        self._outer.addWidget(self.actions)
+        outer.addWidget(self.actions)
 
-    def _toggle_compact(self):
-        self._compact = not self._compact
-        if self._compact:
-            self.entry.clearFocus()
-        self._refresh()
+    def _fill_asr_example(self):
+        url = self.fields["asr_url"]
+        if url.text() != ASR_WS_EXAMPLE:
+            self.fields["asr_key"].clear()
+            url.setText(ASR_WS_EXAMPLE)
+            url.setCursorPosition(0)
 
-    def _refresh(self):
-        normal = not self._configuring and not self._compact
-        history = self.rows.count() > 0
-        self.panel.setVisible(self._configuring)
-        self.actions.setVisible(self._configuring)
-        self.gear.setVisible(normal)
-        self.fold.setVisible(not self._configuring)
-        self.fold.setIcon(_icon("expand" if self._compact else "collapse"))
-        self.fold.setToolTip("展开" if self._compact else "收起")
-        self.ribbon.setVisible(normal and not history)
-        self.log.setVisible(normal and history)
-        self.bar.setVisible(normal)
-        self.title.setText("连接与权限" if self._configuring else "Being")
-        self._outer.setContentsMargins(22, 18, 22, 18 if self._compact else 22)
-        area = self.screen().availableGeometry()
-        width = min(area.width(), 304 if self._compact else 412)
-        content_height = 30 + sum(self._row_heights) + 12 * (len(self._row_heights) - 1)
-        chat_height = max(215, min(384, 127 + content_height))
-        height = 70 if self._compact else 540 if self._configuring else chat_height if history else 202
-        prev = self.geometry()
-        self.setFixedSize(width, min(height, area.height()))
-        if self.isVisible():
-            x, y = prev.x(), prev.y()
-            if prev.center().x() > area.center().x():
-                x += prev.width() - self.width()
-            if prev.center().y() > area.center().y():
-                y += prev.height() - self.height()
-            self.move(
-                max(area.left(), min(x, area.right() + 1 - self.width())),
-                max(area.top(), min(y, area.bottom() + 1 - self.height())),
-            )
-        self.status(self._status, self._busy)
-        self.voice_state(self._voice)
+    def _asr_url_changed(self, url):
+        self.error.clear()
+        url = url.strip()
+        ws = url.startswith(("ws://", "wss://"))
+        self.fields["asr_key"].setPlaceholderText(
+            "豆包纯转写密钥（X-Api-Key）" if ws else "转写 API 密钥（可选）"
+        )
+        edit = self.fields["asr_model"]
+        self.asr_model_label.setText("转写资源 ID" if ws else "转写模型")
+        edit.setAccessibleName(self.asr_model_label.text())
+        edit.setText(resolve_asr_model(url, edit.text().strip()))
 
     def message(self, role: str, text: str):
         if not text.strip():
             return
-        container = QWidget()
-        row = _layout(container, QHBoxLayout, 9)
         if role == "user":
-            row.addStretch()
-        elif role == "assistant":
-            icon = QLabel()
-            icon.setPixmap(_icon("logo").pixmap(QSize(18, 18), self.devicePixelRatioF()))
-            icon.setFixedSize(19, 23)
-            row.addWidget(icon, 0, Qt.AlignTop)
-        bubble = _Message(text, role)
-        row.addWidget(bubble)
-        if role != "user":
-            row.addStretch()
-        self.rows.addWidget(container)
-        bubble.fit()
-        self._row_heights.append(max(bubble.height(), 23))
-        if self.rows.count() > 120:
-            self._row_heights.pop(0)
-            self.rows.takeAt(0).widget().deleteLater()
-        if not self._compact and not self._configuring:
-            self._refresh()
-        QTimer.singleShot(0, self._scroll_end)
+            self.notice.hide()
+            self._last_input = " ".join(text.splitlines())
+            self._update_input()
+        else:
+            self.notice.present(role, text)
 
-    def _scroll_end(self):
-        scroll = self.log.verticalScrollBar()
-        scroll.setValue(scroll.maximum())
+    def _update_input(self):
+        last = self._last_input
+        hint = "输入任务或问题…" if self.entry.hasFocus() or not last else last
+        self.entry.setPlaceholderText(hint)
+        self.entry.setAccessibleDescription(self._status)
+        self.listening.setText(self.listening.fontMetrics().elidedText(last or "正在聆听", Qt.ElideRight, 104))
 
     def status(self, text: str, busy: bool):
         self._status, self._busy = text, bool(busy)
-        self.gear.setEnabled(not busy and not self._voice)
-        self.stop.setVisible(busy)
-        self.dot.setVisible(not self._configuring)
-        self.info.setVisible(not self._configuring)
-        color = "#a9b4ff" if busy else "#86e0c8"
-        self.dot.setStyleSheet(f"border-radius:3px; background:{color}")
-        self.info.setTextFormat(Qt.PlainText)
-        available = (91 if self._compact else 162) - (32 if busy else 0)
-        self.info.setText(self.info.fontMetrics().elidedText(text, Qt.ElideRight, available))
-        self.info.setToolTip(text)
+        self.gear.setEnabled(not busy and not self._voice and not self._configuring)
+        self.gear.setToolTip("请先停止当前任务和语音输入" if busy or self._voice else "连接与权限")
+        self._update_input()
+        if self.takeover.running and self._pending is None and busy:
+            self.activity(text)
+        self.update()
 
     def level(self, value: float):
         if self._voice:
             self.meter.push(value)
 
     def voice_state(self, active: bool):
+        if self._voice != active:
+            self._last_input = ""
         self._voice = active
-        self.gear.setEnabled(not self._busy and not active)
-        self.gear.setToolTip("请先停止当前任务和语音输入" if self._busy or active else "连接与权限")
-        self.mode.setIcon(_icon("keyboard" if active else "mic"))
-        self.mode.setText("文字" if active else "语音")
-        self.mode.setToolTip("切换为文字" if active else "切换为语音")
-        for item in (self.entry, self.send):
-            item.setVisible(not active)
-        for item in (self.mute, self.listening, self.meter):
-            item.setVisible(active)
+        self.gear.setEnabled(not self._busy and not active and not self._configuring)
+        self.mode.setIcon(_icon("keyboard" if active else "mic", "#9ceade"))
+        tip = "切换到文字模式" if active else "切换到语音模式"
+        self.mode.setToolTip(tip)
+        self.mode.setAccessibleName(tip)
+        self.entry.setVisible(not active)
+        self.listening.setVisible(active)
+        self.meter.setVisible(active)
         if not active:
             self.meter.samples = [0.0] * 23
-        self.bar.setProperty("voice", active)
-        self.bar.style().unpolish(self.bar)
-        self.bar.style().polish(self.bar)
-        self.bar.update()
+        self._update_input()
+
+    def begin_takeover(self, goal):
+        self._goal = " ".join(goal.split())
+        self.takeover.start(self._goal)
+
+    def activity(self, text):
+        if self.takeover.running and self._pending is None:
+            self.takeover.activity(f"{text}  ·  {self._goal}")
+
+    def need_human(self, request_id, reason):
+        self._pending = request_id
+        self.takeover.pause()
+        self.notice.hide()
+        self.entry.clearFocus()
+        self.entry.setEnabled(False)
+        self.mode.setEnabled(False)
+        self.intervention.present(reason)
+        self.input_focus_changed.emit(True)
+
+    def _handled(self):
+        if self._pending is not None:
+            request_id, self._pending = self._pending, None
+            self._handoff()
+            self.handled.emit(request_id)
+
+    def _leave_intervention(self):
+        self._pending = None
+        self.intervention.hide()
+        self.mode.setEnabled(True)
+        self.entry.setEnabled(True)
+        self.input_focus_changed.emit(self.is_editing())
+
+    def resume(self):
+        self._leave_intervention()
+        self.takeover.resume()
+
+    def end_takeover(self):
+        self._leave_intervention()
+        self.takeover.finish()
+        self._goal = ""
 
     def set_settings(self, settings: dict):
         self._settings = settings.copy()
@@ -517,15 +411,20 @@ class Overlay(QWidget):
     def show_settings(self):
         if self._busy or self._voice or self._configuring:
             return
-        self._compact = False
         self._configuring = True
         self.entry.clearFocus()
         self.error.clear()
         for key, edit in self.fields.items():
             edit.setText(self._settings.get(key, ""))
+        self._asr_url_changed(self.fields["asr_url"].text())
         self.allow.setChecked(self._settings.get("control_enabled", False))
-        self._refresh()
+        self.entry.setEnabled(False)
+        self.mode.setEnabled(False)
+        self.gear.setEnabled(False)
         self.panel.verticalScrollBar().setValue(0)
+        self.settings_window.show()
+        self.settings_window.raise_()
+        self.settings_window.activateWindow()
         self.input_focus_changed.emit(True)
 
     def _cancel(self):
@@ -533,12 +432,13 @@ class Overlay(QWidget):
             edit.clear()
             edit.clearFocus()
         self._configuring = False
-        self._refresh()
+        self.settings_window.hide()
+        self.entry.setEnabled(True)
+        self.mode.setEnabled(True)
+        self.gear.setEnabled(True)
         self.input_focus_changed.emit(False)
 
     def _save(self):
-        from .config import UserError, normalized
-
         try:
             data = normalized(
                 {**{k: w.text() for k, w in self.fields.items()}, "control_enabled": self.allow.isChecked()}
@@ -554,24 +454,71 @@ class Overlay(QWidget):
         self.settings_saved.emit(data)
 
     def is_editing(self) -> bool:
-        return self._configuring or self.entry.hasFocus()
+        return self._configuring or self._pending is not None or self.entry.hasFocus() or QApplication.activePopupWidget() is not None
 
     def _focus_change(self, previous, current):
         if previous is self.entry or current is self.entry:
+            self._update_input()
             self.input_focus_changed.emit(self.is_editing())
 
     def _handoff(self):
         self.entry.clearFocus()
-        # Resign keyboard focus and restore as a non-activating tool window.
-        if self.isVisible() and self.isActiveWindow():
+        self.yield_keyboard()
+        self.input_focus_changed.emit(self.is_editing())
+
+    def owns_keyboard(self) -> bool:
+        # A floating tool may remain Qt's active window after another app takes focus.
+        platform = QApplication.platformName()
+        if platform == "cocoa":
+            from AppKit import NSApplication, NSWorkspace
+
+            front = NSWorkspace.sharedWorkspace().frontmostApplication()
+            return (front is None or front.processIdentifier() == os.getpid()
+                    or NSApplication.sharedApplication().keyWindow() is not None)
+        if platform == "windows":
+            import ctypes
+            from ctypes import wintypes
+
+            user = ctypes.windll.user32
+            user.GetForegroundWindow.restype = wintypes.HWND
+            pid = wintypes.DWORD()
+            user.GetWindowThreadProcessId(wintypes.HWND(user.GetForegroundWindow()), ctypes.byref(pid))
+            return pid.value in (0, os.getpid())
+        return self.isActiveWindow()
+
+    def yield_keyboard(self):
+        if not self.isVisible() or self.is_editing() or not self.owns_keyboard():
+            return
+        if QApplication.platformName() == "cocoa":
+            from AppKit import NSApplication
+
+            app = NSApplication.sharedApplication()
+            window = app.keyWindow()
+            if window is not None:
+                window.resignKeyWindow()
+            if app.isActive():
+                app.deactivate()
+        else:
             self.hide()
             self.show()
+
+    def avoid_pointer(self, x, y):
+        # Relocate only the obstructing window. The rejected action is never replayed.
+        if self.is_editing() or self._drag is not None:
+            return
+        for window in (self, self.notice):
+            if window.isVisible() and window.frameGeometry().contains(x, y):
+                area = window.screen().availableGeometry()
+                left = window.geometry().center().x() > area.center().x()
+                window.move(area.left() + 12 if left else area.right() - window.width() - 11, window.y())
 
     def _submit(self):
         text = self.entry.text().strip()
         if text:
             self.entry.clear()
+            self._last_input = text
             self._handoff()
+            self._update_input()
             self.submitted.emit(text)
 
     def _toggle_voice(self):
@@ -591,7 +538,7 @@ class Overlay(QWidget):
         event.accept()
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton and event.position().y() <= 56:
+        if event.button() == Qt.LeftButton:
             self._drag = event.globalPosition().toPoint() - self.pos()
         else:
             super().mousePressEvent(event)
@@ -612,9 +559,9 @@ class Overlay(QWidget):
         p.setPen(Qt.NoPen)
         for i in range(8, 0, -1):
             p.setBrush(QColor(0, 0, 15, (9 - i) * 2))
-            p.drawRoundedRect(rect.adjusted(-i, -i + 1, i, i + 1), 24 + i, 24 + i)
+            p.drawRoundedRect(rect.adjusted(-i, -i + 1, i, i + 1), 18 + i, 18 + i)
         path = QPainterPath()
-        path.addRoundedRect(rect, 24, 24)
+        path.addRoundedRect(rect, 18, 18)
         base = QLinearGradient(rect.topLeft(), rect.bottomRight())
         base.setColorAt(0, QColor("#191f2c"))
         base.setColorAt(0.7, QColor("#131620"))
@@ -625,6 +572,6 @@ class Overlay(QWidget):
             glow.setColorAt(0, QColor(color))
             glow.setColorAt(1, Qt.transparent)
             p.fillPath(path, glow)
-        p.setPen(QPen(QColor("#455164"), 1))
+        p.setPen(QPen(QColor("#6aa79f" if self._busy else "#455164"), 1))
         p.setBrush(Qt.NoBrush)
         p.drawPath(path)
