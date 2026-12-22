@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=70"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "being-computer-use"
+version = "0.1.0"
+description = "Floating desktop client for self-hosted Qwen4 computer use"
+requires-python = ">=3.11,<3.15"
+dependencies = [
+  "PySide6-Essentials>=6.8,<7",
+  "aiohttp>=3.11,<4",
+  "mss>=10,<11",
+  "pynput>=1.8,<2",
+  "Pillow>=11,<13",
+  "pyperclip>=1.9,<2",
+  "sounddevice>=0.5,<1",
+  "keyring>=25,<27",
+]
+
+[project.gui-scripts]
+being-computer-use = "being_cu.__main__:main"
+
+[tool.setuptools]
+packages = ["being_cu"]

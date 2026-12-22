@@ -1,0 +1,41 @@
+name: Desktop builds
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test-and-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install . "pyinstaller>=6.12,<7"
+      - run: python -m unittest discover -s tests -v
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - run: python -m PyInstaller --noconfirm Being.spec
+      - name: Check packaged application startup
+        shell: python
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          import subprocess, sys
+          app = "dist/Being/Being.exe" if sys.platform == "win32" else "dist/Being.app/Contents/MacOS/Being"
+          subprocess.run([app, "--smoke-test"], check=True, timeout=60)
+      - if: runner.os == 'macOS'
+        run: ditto -c -k --sequesterRsrc --keepParent dist/Being.app dist/Being-macOS.zip
+      - if: runner.os == 'Windows'
+        run: Compress-Archive -Path dist/Being -DestinationPath dist/Being-Windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Being-${{ runner.os }}
+          path: dist/*.zip
+          if-no-files-found: error
