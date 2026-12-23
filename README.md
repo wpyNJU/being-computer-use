@@ -29,19 +29,19 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m being_cu
 ```
 
-首次打开时点击齿轮，填写网关地址和网关密钥，保存后即可用文字提问。所用网关需支持同一条 WebSocket 连接上的执行和规划请求，无需在本机启动服务。
+首次打开时点击齿轮，粘贴完整的 Being 链接（例如 `https://example.test/alice/?token=demo-token`），核对识别出的 ID 后点击「保存」即可同时配置执行、规划与语音转写，无需在本机启动服务。
 
 | 设置 | 示例或用途 |
 | --- | --- |
-| Qwen4 执行与规划网关 | `wss://your-host.example/ws/cua`。本机调试可用 `ws://127.0.0.1:8790/ws/cua` |
-| 网关密钥 | 使用网关提供的访问密钥，与转写凭据分开配置 |
-| 模型 | 默认 `qwen4-35b-a3b`，实际使用的模型由网关决定 |
-| 转写地址 | 点击「填入示例」使用豆包纯转写 `wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async`，也可填兼容的 WSS 代理或 HTTPS 文件转写地址。本机调试允许回环 WS 和 HTTP |
-| 转写密钥 | 豆包使用语音识别服务的 `X-Api-Key`，HTTPS 使用对应服务的 Bearer 密钥。更换地址时要重新填写 |
-| 转写资源 ID 或模型 | WSS 默认使用 `volc.seedasr.sauc.duration`，按实际开通的资源修改。HTTPS 默认模型是 `whisper-1` |
+| Being 链接 | 粘贴 Portal Desktop 使用的完整 Being 链接（含 `token`）。一个链接即可统一配置执行、规划和语音转写；留空保存会保留当前配置 |
+| 自定义接口 | 点击「自定义接口」可分别填写自定义的执行与规划网关（如 `wss://your-host.example/ws/cua` 或本机 `ws://127.0.0.1:8790/ws/cua`）、转写地址（WSS 或 HTTPS）、对应密钥与模型 |
+| 执行与规划模型 | 默认 `qwen4-35b-a3b`，实际使用的模型由网关决定 |
+| 转写资源 ID 或模型 | WSS 默认使用 `volc.seedasr.sauc.duration`，HTTPS 默认模型是 `whisper-1`（使用 Being 链接时由服务端接管，无需手动填写） |
 | 允许桌面控制 | 打开后，每次输入都可能发送主屏截图，包括普通提问。执行期间可发送连续画面并操作鼠标和键盘 |
 
-桌面端在系统凭证库保存密钥，其他设置放在 Qt 的用户配置目录。也可通过环境变量提供 `BEING_FAST_URL` 和 `BEING_FAST_KEY`、`BEING_ASR_URL` 和 `BEING_ASR_KEY`、`BEING_MODEL`、`BEING_ASR_MODEL`。为避免向其他地址转发密钥，环境密钥仅与对应的环境地址一起使用。
+客户端在本地从 Being 链接路径提取 Being ID、从查询参数 `token` 提取凭据，分别通过 `Authorization: Bearer` 连接执行与规划代理 `wss://101.132.86.87/skydive/{being_id}/cua/ws/cua` 和语音转写代理 `wss://101.132.86.87/voice/{being_id}/api/v3/sauc/bigmodel_async`。客户端不会访问粘贴的原链接，也不会保存原链接或中继密钥。
+
+桌面端在系统凭证库保存密钥，其他设置放在 Qt 的用户配置目录。默认代理可通过配套环境变量 `BEING_ID` 和 `BEING_TOKEN` 配置；自定义服务可通过 `BEING_FAST_URL` 和 `BEING_FAST_KEY`、`BEING_ASR_URL` 和 `BEING_ASR_KEY`、`BEING_MODEL`、`BEING_ASR_MODEL` 配置。为避免向其他地址转发密钥，环境密钥仅与对应的环境地址一起使用。
 
 ## 操作与停止
 
