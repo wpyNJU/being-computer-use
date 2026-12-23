@@ -10,7 +10,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, suppress
 
 import aiohttp
 
-from .config import UserError, validate_url
+from .config import UserError, being_cua_id, validate_being_token, validate_cua_url
 from .diagnostics import trace, trace_error
 
 HEADER = struct.Struct("!BBHHIH")
@@ -142,20 +142,24 @@ class Wire:
 
     def endpoint(self):
         if not self.config["fast_url"]:
-            raise UserError("请点击齿轮设置 Qwen4 网关。")
-        return validate_url(self.config["fast_url"])
+            raise UserError("请点击齿轮，粘贴完整的 Being 链接并保存。")
+        return validate_cua_url(self.config["fast_url"])
 
     @asynccontextmanager
     async def connect(self):
-        key = self.config["fast_key"]
-        headers = {"Authorization": "Bearer " + key, "X-API-Key": key} if key else {}
+        url = self.endpoint()
+        key = self.config.get("fast_key", "")
+        if being_cua_id(url):
+            headers = {"Authorization": "Bearer " + validate_being_token(key)}
+        else:
+            headers = {"Authorization": "Bearer " + key, "X-API-Key": key} if key else {}
         started, ws = time.monotonic(), None
         trace("wire_connect")
         try:
             async with AsyncExitStack() as stack:
                 # Bound both TLS and the HTTP upgrade, but never a running turn.
                 opening = self.http.ws_connect(
-                    self.endpoint(), headers=headers, heartbeat=20, max_msg_size=1024 * 1024, compress=0
+                    url, headers=headers, heartbeat=20, max_msg_size=1024 * 1024, compress=0
                 )
                 try:
                     async with asyncio.timeout(HANDSHAKE_SECONDS):
@@ -173,6 +177,8 @@ class Wire:
                     await asyncio.gather(reader, return_exceptions=True)
         except aiohttp.WSServerHandshakeError as exc:
             trace_error("wire_connect_error", exc, status=_http_status(exc.status), elapsed_ms=_elapsed(started))
+            if being_cua_id(url) and exc.status in (401, 403):
+                raise UserError(f"执行与规划鉴权失败（HTTP {exc.status}），请检查 Being 链接中的 ID 和 Token。") from None
             raise UserError(f"网关握手失败（HTTP {exc.status}），请检查路径和密钥。") from None
         except aiohttp.ClientConnectorCertificateError as exc:
             trace_error("wire_connect_error", exc, outcome="certificate", elapsed_ms=_elapsed(started))

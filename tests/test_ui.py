@@ -11,7 +11,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QPushButton
 
-from being_cu.config import DEFAULTS
+from being_cu.config import ASR_WS_EXAMPLE, DEFAULTS
 from being_cu.__main__ import Bridge
 from being_cu.ui import Overlay
 
@@ -266,6 +266,7 @@ class OverlayTests(unittest.TestCase):
         self.panel.set_settings(dict(DEFAULTS, fast_url="wss://one.test", fast_key="placeholder"))
         self.panel.show_settings()
         self.assertTrue(self.panel.is_editing())
+        self.panel.custom_endpoints.click()
         key = self.panel.fields["fast_key"]
         self.assertEqual(key.echoMode(), QLineEdit.Password)
         url = self.panel.fields["fast_url"]
@@ -286,6 +287,7 @@ class OverlayTests(unittest.TestCase):
         saved = []
         panel.settings_saved.connect(saved.append)
         panel.show_settings()
+        panel.custom_endpoints.click()
         fields = panel.fields
         url, model = fields["asr_url"], fields["asr_model"]
         self.assertEqual(model.text(), "whisper-1")
@@ -306,7 +308,7 @@ class OverlayTests(unittest.TestCase):
         self.assertEqual(saved[0]["asr_model"], "custom-v2")
         self.assertEqual(saved[0]["asr_key"], "")
 
-    def test_explicit_asr_example_clears_old_secret_without_saving(self):
+    def test_being_link_replaces_custom_asr_only_on_save(self):
         panel = self.panel
         panel.set_settings(dict(DEFAULTS, asr_url="wss://example.test/proxy", asr_key="placeholder",
                                 asr_model="1.2.6.1"))
@@ -314,6 +316,15 @@ class OverlayTests(unittest.TestCase):
         panel.settings_saved.connect(saved.append)
         panel.show_settings()
         fields = panel.fields
+        self.assertTrue(panel.being_link.isVisible())
+        self.assertFalse(fields["fast_url"].isVisible())
+        self.assertFalse(fields["fast_key"].isVisible())
+        self.assertFalse(fields["asr_url"].isVisible())
+        self.assertFalse(fields["asr_key"].isVisible())
+        self.assertEqual(panel.being_link.echoMode(), QLineEdit.Password)
+        panel.custom_endpoints.click()
+        self.assertTrue(fields["asr_url"].isVisible())
+        self.assertFalse(panel.being_link.isVisible())
         self.assertEqual(fields["asr_model"].text(), "volc.seedasr.sauc.duration")
         self.assertEqual(fields["asr_url"].text(), "wss://example.test/proxy")
         self.assertEqual(fields["asr_key"].text(), "placeholder")
@@ -321,15 +332,63 @@ class OverlayTests(unittest.TestCase):
         panel._save()
         self.assertIn("全双工", panel.error.text())
         self.assertTrue(panel.is_editing())
-        panel.asr_example.click()
-        self.assertEqual(fields["asr_url"].text(), "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async")
-        self.assertEqual(fields["asr_key"].text(), "")
+        panel.custom_endpoints.click()
+        panel.being_link.setText("https://echo.example/demo_1/?token=test-only-proxy-token&relay_secret=relay-value")
+        self.assertIn("demo_1", panel.link_hint.text())
+        self.assertNotIn("test-only-proxy-token", panel.link_hint.text())
+        self.assertNotIn("test-only-proxy-token", panel.being_link.displayText())
         self.assertEqual(saved, [])
+        panel._save()
+        self.assertEqual(saved[0]["asr_url"], ASR_WS_EXAMPLE.format(being_id="demo_1"))
+        self.assertEqual(saved[0]["asr_key"], "test-only-proxy-token")
+        self.assertEqual(saved[0]["fast_url"], "wss://101.132.86.87/skydive/demo_1/cua/ws/cua")
+        self.assertEqual(saved[0]["fast_key"], saved[0]["asr_key"])
+        self.assertNotIn("being_link", saved[0])
+        self.assertNotIn("relay-value", str(saved))
+        self.assertEqual(panel.being_link.text(), "")
+
+    def test_invalid_or_cancelled_link_preserves_settings(self):
+        panel = self.panel
+        saved = []
+        panel.settings_saved.connect(saved.append)
+        original = dict(DEFAULTS, asr_url=ASR_WS_EXAMPLE.format(being_id="alice"), asr_key="old-token")
+        panel.set_settings(original)
+        panel.show_settings()
+        self.assertIn("alice", panel.link_hint.text())
+        self.assertEqual(panel.being_link.text(), "")
+        panel.being_link.setText("https://echo.example/bob/?token=bad%26token")
+        panel._save()
+        self.assertFalse(saved)
+        self.assertTrue(panel.error.text())
+        self.assertNotIn("bad", panel.error.text())
+        panel.being_link.setText("https://echo.example/bob?token=another-proxy-token")
+        panel._cancel()
+        self.assertEqual(panel.being_link.text(), "")
+        self.assertFalse(saved)
+        panel.show_settings()
+        panel._save()
+        self.assertEqual(saved, [original])
+
+    def test_switching_to_custom_never_sends_pasted_token_to_another_endpoint(self):
+        panel = self.panel
+        saved = []
+        panel.settings_saved.connect(saved.append)
+        panel.show_settings()
+        panel.being_link.setText("https://echo.example/alice/?token=test-only-proxy-token")
+        panel.custom_endpoints.click()
+        self.assertEqual(panel.being_link.text(), "")
+        url = panel.fields["asr_url"]
+        url.selectAll()
+        QTest.keyClicks(url, "wss://example.test/asr")
+        panel._save()
+        self.assertEqual(saved[0]["asr_url"], "wss://example.test/asr")
+        self.assertEqual(saved[0]["asr_key"], "")
 
     def test_shared_gateway_and_separate_transcription(self):
         saved = []
         self.panel.settings_saved.connect(saved.append)
         self.panel.show_settings()
+        self.panel.custom_endpoints.click()
         fields = self.panel.fields
         self.assertEqual(set(fields), {"fast_url", "fast_key", "asr_url", "asr_key", "model", "asr_model"})
         gateway = "wss://one.test/ws/cua"

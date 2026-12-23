@@ -30,7 +30,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .config import ASR_WS_EXAMPLE, UserError, normalized, resolve_asr_model
+from .config import (
+    ASR_WS_EXAMPLE, UserError, being_asr_id, being_cua_id, normalized, parse_being_link, resolve_asr_model,
+)
 from .diagnostics import KEEP_TASKS
 from .notices import Intervention, Notice, TakeoverBar
 
@@ -66,7 +68,6 @@ def _button(name, tip, callback, text="", color="#c2c6d3", size=16):
     b.setIconSize(QSize(size, size))
     b.setAccessibleName(tip)
     b.setToolTip(tip)
-    b.setCursor(Qt.PointingHandCursor)
     b.setFocusPolicy(Qt.NoFocus)
     b.clicked.connect(callback)
     b.setFixedSize(62 if text else 26, 26)
@@ -205,7 +206,6 @@ class Overlay(QWidget):
     def _build_settings(self):
         self.settings_window = QDialog(self, Qt.Tool | Qt.WindowStaysOnTopHint | Qt.WindowCloseButtonHint)
         self.settings_window.setWindowTitle("Being · 连接与权限")
-        self.settings_window.setFixedSize(358, min(478, self.screen().availableGeometry().height() - 45))
         self.settings_window.rejected.connect(self._cancel)
         outer = _layout(self.settings_window)
         outer.setContentsMargins(18, 5, 18, 16)
@@ -221,7 +221,9 @@ class Overlay(QWidget):
         self.fields = {}
 
         def field(name, label, secret=False):
-            edit = self.fields[name] = QLineEdit()
+            edit = QLineEdit()
+            if name:
+                self.fields[name] = edit
             edit.setProperty("field", True)
             edit.setFixedHeight(32)
             edit.setAccessibleName(label)
@@ -230,29 +232,41 @@ class Overlay(QWidget):
                 edit.setEchoMode(QLineEdit.Password)
             return edit
 
+        header = QHBoxLayout()
+        self.connection_title = QLabel("Being 链接")
+        header.addWidget(self.connection_title, 1)
+        self.custom_endpoints = QPushButton("自定义接口")
+        self.custom_endpoints.setStyleSheet("font-size:12px; color:#a6deea;")
+        self.custom_endpoints.setAutoDefault(False)
+        self.custom_endpoints.setCheckable(True)
+        self.custom_endpoints.toggled.connect(self._set_custom_endpoints)
+        header.addWidget(self.custom_endpoints)
+        form.addLayout(header)
+        self.being_link = field(None, "粘贴完整的 Being 链接（含 token）", True)
+        self.being_link.setAccessibleName("Being 链接")
+        self.being_link.textChanged.connect(self._preview_being_link)
+        form.addWidget(self.being_link)
+        self.link_hint = QLabel()
+        self.link_hint.setTextFormat(Qt.PlainText)
+        self.link_hint.setWordWrap(True)
+        self.link_hint.setStyleSheet("color:#acb6c8; font-size:12px")
+        form.addWidget(self.link_hint)
+
+        self.custom_fields = QWidget()
+        custom = _layout(self.custom_fields, gap=7)
         for service, title, example in (
-            ("fast", "Qwen4 执行与规划网关", "wss://host/ws/cua"),
-            ("asr", "豆包纯转写 WSS 或 HTTPS 文件转写", ASR_WS_EXAMPLE),
+            ("fast", "执行与规划", "wss://host/ws/cua"),
+            ("asr", "语音转写", "WSS 或 HTTPS 转写地址"),
         ):
-            header = QHBoxLayout()
-            header.addWidget(QLabel(title), 1)
-            if service == "asr":
-                self.asr_example = QPushButton("填入示例")
-                self.asr_example.setStyleSheet("font-size:12px; color:#a6deea;")
-                self.asr_example.setToolTip(ASR_WS_EXAMPLE)
-                self.asr_example.setCursor(Qt.PointingHandCursor)
-                self.asr_example.setAutoDefault(False)
-                self.asr_example.clicked.connect(self._fill_asr_example)
-                header.addWidget(self.asr_example)
-            form.addLayout(header)
+            custom.addWidget(QLabel(title))
             url = field(service + "_url", example)
             url.setAccessibleName(title + "地址")
-            form.addWidget(url)
+            custom.addWidget(url)
             key = field(service + "_key", "API 密钥（可选）", True)
             key.setAccessibleName(title + "密钥")
-            form.addWidget(key)
+            custom.addWidget(key)
             url.textEdited.connect(lambda _text, target=key: target.clear())
-            form.addSpacing(4)
+            custom.addSpacing(4)
         names = QHBoxLayout()
         self.asr_model_label = QLabel("转写模型")
         for model, label in (("model", QLabel("执行与规划模型")), ("asr_model", self.asr_model_label)):
@@ -260,16 +274,17 @@ class Overlay(QWidget):
             box.addWidget(label)
             box.addWidget(field(model, label.text()))
             names.addLayout(box, 3 if model == "asr_model" else 2)
-        form.addLayout(names)
+        custom.addLayout(names)
         self.fields["asr_url"].textChanged.connect(self._asr_url_changed)
         hint = QLabel("执行与规划共用网关配置的模型。")
         hint.setStyleSheet("color:#acb6c8; font-size:12px")
-        form.addWidget(hint)
+        custom.addWidget(hint)
+        form.addWidget(self.custom_fields)
+        form.addSpacing(5)
         self.allow = QCheckBox("允许查看屏幕并控制鼠标和键盘")
-        self.allow.setCursor(Qt.PointingHandCursor)
         form.addWidget(self.allow)
         note = QLabel(
-            "勾选后，即使只提问也会向网关发送屏幕画面。语音直发转写服务，转写文字交给 Qwen4，音频不经过网关。密钥存入系统凭证库。"
+            "开启后，即使只提问也会发送屏幕画面。音频仅用于语音转写，转写文字交给 Qwen4。密钥存入系统凭证库。"
         )
         note.setWordWrap(True)
         note.setStyleSheet("color:#acb6c8; font-size:12px")
@@ -282,7 +297,6 @@ class Overlay(QWidget):
         logs = QPushButton("任务日志")
         logs.setToolTip(f"查看最近 {KEEP_TASKS} 次任务的本地日志")
         logs.setStyleSheet("color:#a6deea; font-size:12px;")
-        logs.setCursor(Qt.PointingHandCursor)
         logs.setFixedSize(60, 34)
         logs.setAutoDefault(False)
         logs.clicked.connect(self.logs_requested.emit)
@@ -295,25 +309,61 @@ class Overlay(QWidget):
             b = QPushButton(label)
             b.setFixedSize(65, 34)
             b.clicked.connect(callback)
-            b.setCursor(Qt.PointingHandCursor)
             row.addWidget(b)
         b.setObjectName("save")
         outer.addWidget(self.actions)
 
-    def _fill_asr_example(self):
-        url = self.fields["asr_url"]
-        if url.text() != ASR_WS_EXAMPLE:
-            self.fields["asr_key"].clear()
-            url.setText(ASR_WS_EXAMPLE)
-            url.setCursorPosition(0)
+    def _set_custom_endpoints(self, custom):
+        self.error.clear()
+        self.settings_window.setFixedSize(358, min(508 if custom else 273, self.screen().availableGeometry().height() - 45))
+        self.connection_title.setText("自定义接口" if custom else "Being 链接")
+        self.custom_endpoints.setText("Being 链接" if custom else "自定义接口")
+        self.being_link.setText("")
+        self.being_link.setVisible(not custom)
+        self.link_hint.setVisible(not custom)
+        self.custom_fields.setVisible(custom)
+        if custom:
+            for key, edit in self.fields.items():
+                edit.setText(self._settings.get(key, ""))
+            self._asr_url_changed(self.fields["asr_url"].text())
+        else:
+            for edit in self.fields.values():
+                edit.setText("")
+            self._preview_being_link("")
+        self.panel.verticalScrollBar().setValue(0)
+        (self.fields["fast_url"] if custom else self.being_link).setFocus()
+
+    def _preview_being_link(self, link):
+        self.error.clear()
+        if link.strip():
+            try:
+                being_id, _ = parse_being_link(link)
+            except UserError as exc:
+                self.link_hint.setText(str(exc))
+            else:
+                self.link_hint.setText(f"已识别 {being_id} · 保存后用于执行、规划和转写")
+            return
+        fast = self._settings.get("fast_url", "")
+        voice = self._settings.get("asr_url", "")
+        being_id = being_cua_id(fast)
+        if being_id and being_id == being_asr_id(voice) and self._settings.get("fast_key"):
+            self.link_hint.setText(f"当前使用 {being_id} · 执行、规划和转写共用此链接")
+        elif being_id or being_asr_id(voice):
+            self.link_hint.setText(f"已配置 {being_id or being_asr_id(voice)} · 粘贴完整链接可统一配置")
+        elif fast or (voice and voice != ASR_WS_EXAMPLE):
+            self.link_hint.setText("当前使用自定义接口，粘贴链接可切换到 Being。")
+        else:
+            self.link_hint.setText("一个链接即可配置执行、规划和语音转写。")
 
     def _asr_url_changed(self, url):
         self.error.clear()
         url = url.strip()
         ws = url.startswith(("ws://", "wss://"))
-        self.fields["asr_key"].setPlaceholderText(
-            "豆包纯转写密钥（X-Api-Key）" if ws else "转写 API 密钥（可选）"
-        )
+        proxy = url == ASR_WS_EXAMPLE or bool(being_asr_id(url))
+        key = self.fields["asr_key"]
+        key.setAccessibleName("Being Token" if proxy else "转写密钥")
+        key.setPlaceholderText("Being Token（无需填写 Bearer）" if proxy else
+                               "豆包纯转写密钥（X-Api-Key）" if ws else "转写 API 密钥（可选）")
         edit = self.fields["asr_model"]
         self.asr_model_label.setText("转写资源 ID" if ws else "转写模型")
         edit.setAccessibleName(self.asr_model_label.text())
@@ -414,22 +464,23 @@ class Overlay(QWidget):
         self._configuring = True
         self.entry.clearFocus()
         self.error.clear()
-        for key, edit in self.fields.items():
-            edit.setText(self._settings.get(key, ""))
-        self._asr_url_changed(self.fields["asr_url"].text())
+        if self.custom_endpoints.isChecked():
+            self.custom_endpoints.setChecked(False)
+        else:
+            self._set_custom_endpoints(False)
         self.allow.setChecked(self._settings.get("control_enabled", False))
         self.entry.setEnabled(False)
         self.mode.setEnabled(False)
         self.gear.setEnabled(False)
-        self.panel.verticalScrollBar().setValue(0)
         self.settings_window.show()
         self.settings_window.raise_()
         self.settings_window.activateWindow()
         self.input_focus_changed.emit(True)
 
     def _cancel(self):
+        self.being_link.setText("")
         for edit in self.fields.values():
-            edit.clear()
+            edit.setText("")
             edit.clearFocus()
         self._configuring = False
         self.settings_window.hide()
@@ -440,9 +491,11 @@ class Overlay(QWidget):
 
     def _save(self):
         try:
-            data = normalized(
-                {**{k: w.text() for k, w in self.fields.items()}, "control_enabled": self.allow.isChecked()}
-            )
+            if self.custom_endpoints.isChecked():
+                values = {k: w.text() for k, w in self.fields.items()}
+            else:
+                values = dict(self._settings, being_link=self.being_link.text())
+            data = normalized({**values, "control_enabled": self.allow.isChecked()})
             for service in ("fast", "asr"):
                 if data[service + "_key"] and not data[service + "_url"]:
                     raise UserError("请填写密钥对应的地址。")

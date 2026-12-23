@@ -7,7 +7,7 @@ import struct
 import sys
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from aiohttp import ClientSession, WSMsgType, web
 from aiohttp.test_utils import TestServer
@@ -38,7 +38,8 @@ def service_error(code):
 
 class RecognitionTests(TestCase):
     def test_no_dialogue_or_execution_credentials_used(self):
-        for url in (ASR_WS_EXAMPLE, "wss://host.test/v1/realtime/user"):
+        for url in (ASR_WS_EXAMPLE, "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+                    "wss://host.test/v1/realtime/user"):
             config = {"asr_url": url, "fast_key": TOKEN, "asr_key": ""}
             with self.subTest(url=url), self.assertRaises(UserError):
                 Transcriber(None, config).check()
@@ -94,6 +95,52 @@ class RecognitionTests(TestCase):
         self.assertEqual(len(turns), 2)
         self.assertEqual(turns, wavs)
         self.assertFalse(pending)
+
+
+class SaucAuthTest(IsolatedAsyncioTestCase):
+    async def headers_for(self, url):
+        # No real socket, credentials, audio source or endpoint access.
+        http = SimpleNamespace(ws_connect=AsyncMock(side_effect=ConnectionError))
+        config = {"asr_url": url, "asr_key": TOKEN, "fast_key": "synthetic-execution-only"}
+        with self.assertRaises(UserError):
+            await Transcriber(http, config).stream(None)
+        http.ws_connect.assert_awaited_once()
+        self.assertEqual(http.ws_connect.await_args.args, (url,))
+        headers = http.ws_connect.await_args.kwargs["headers"]
+        self.assertNotIn(config["fast_key"], str(headers))
+        return headers
+
+    async def test_being_proxy_uses_only_the_dedicated_bearer_token(self):
+        url = ASR_WS_EXAMPLE.format(being_id="abc-12")
+        self.assertEqual(url, "wss://101.132.86.87/voice/abc-12/api/v3/sauc/bigmodel_async")
+        headers = await self.headers_for(url)
+        self.assertEqual(headers["Authorization"], f"Bearer {TOKEN}")
+        self.assertNotIn("X-Api-Key", headers)
+
+    async def test_other_wss_routes_keep_api_key_authentication(self):
+        for url in (
+            "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+            "wss://101.132.86.87.example.test/voice/abc-12/api/v3/sauc/bigmodel_async",
+            "wss://101.132.86.87/api/v3/sauc/bigmodel_async",
+        ):
+            with self.subTest(url=url):
+                headers = await self.headers_for(url)
+                self.assertEqual(headers["X-Api-Key"], TOKEN)
+                self.assertNotIn("Authorization", headers)
+
+    async def test_missing_being_id_or_token_never_opens_a_socket(self):
+        for url, key in (
+            (ASR_WS_EXAMPLE, TOKEN),
+            (ASR_WS_EXAMPLE.format(being_id=""), TOKEN),
+            (ASR_WS_EXAMPLE.format(being_id="abc-12"), ""),
+        ):
+            with self.subTest(url=url):
+                http = SimpleNamespace(ws_connect=AsyncMock(side_effect=ConnectionError))
+                config = {"asr_url": url, "asr_key": key, "fast_key": "synthetic-execution-only"}
+                with self.assertRaises(UserError) as caught:
+                    await Transcriber(http, config).stream(None)
+                http.ws_connect.assert_not_called()
+                self.assertNotIn(TOKEN, str(caught.exception))
 
 
 class SaucVoiceTest(IsolatedAsyncioTestCase):

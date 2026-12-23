@@ -19,7 +19,7 @@ from PIL import Image
 
 from being_cu.asr import Transcriber
 from being_cu.brain import INTENT, PLAN, REVIEW, ZOOM, Run, Scene, map_action
-from being_cu.config import DEFAULTS, Preferences, UserError, normalized
+from being_cu.config import ASR_WS_EXAMPLE, DEFAULTS, Preferences, UserError, account, being_asr_url, normalized
 from being_cu.runtime import Conversation
 from being_cu.voice import Segments, to_wav
 from being_cu.wire import Wire, session
@@ -46,7 +46,8 @@ class Device:
             return self.frame
         if method == "execute":
             assert not self.cancelled.is_set()
-            return {"ok": True, "held_keys": []}
+            return dict(ok=True, action=args[0]['action'], executed=args[0]['action'] != 'wait',
+                        independent=True, px=600, py=300, held_keys=[])
 
     async def arm(self):
         self.armed = True
@@ -438,6 +439,44 @@ class LocalTests(IsolatedAsyncioTestCase):
             self.assertEqual(new["asr_key"], "")
             self.assertEqual(new["asr_model"], "volc.seedasr.sauc.duration")
             vault.get_password.assert_not_called()
+
+    def test_default_asr_template_and_account_scoping(self):
+        from unittest.mock import MagicMock
+
+        with TemporaryDirectory() as folder, patch.dict(os.environ, {}, clear=True):
+            vault = MagicMock()
+            p = Preferences(folder, vault)
+            for stored in ({}, {"asr_url": "", "stored": ["asr"]}):
+                p.path.write_text(json.dumps(stored))
+                cfg = p.load()
+                self.assertEqual(cfg["asr_url"], ASR_WS_EXAMPLE)
+                self.assertEqual(cfg["asr_model"], "volc.seedasr.sauc.duration")
+                self.assertFalse(cfg["asr_key"])
+                vault.get_password.assert_not_called()
+            p.save({"fast_url": "wss://one.test/ws/cua"}, {})
+            os.environ.update(BEING_ID="demo-1", BEING_TOKEN="private-fixture-value")
+            cfg = p.load()
+            self.assertEqual(cfg["asr_url"], being_asr_url("demo-1"))
+            self.assertEqual(cfg["asr_key"], "private-fixture-value")
+            p.save(cfg, cfg)
+            vault.set_password.assert_called_once_with(
+                "being-computer-use", account("asr", cfg["asr_url"]), "private-fixture-value")
+            self.assertNotIn("private-fixture-value", p.path.read_text())
+            for other in ("wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+                          being_asr_url("other"), "https://example.test/speech"):
+                os.environ["BEING_ASR_URL"] = other
+                self.assertEqual(p.load()["asr_key"], "")
+            del os.environ["BEING_ASR_URL"]
+            p.path.write_text(json.dumps({"asr_url": "wss://one.test/asr"}))
+            self.assertEqual(p.load()["asr_url"], "wss://one.test/asr")
+            self.assertEqual(p.load()["asr_key"], "")
+
+    def test_invalid_being_ids_never_form_credentials_or_paths(self):
+        for value in ("", "x/y", "..", "x%2Fy", "demo?token=foo", "x#fragment", "a" * 129):
+            with self.subTest(value=value), self.assertRaises(UserError):
+                being_asr_url(value)
+        with self.assertRaises(UserError):
+            normalized({"asr_url": ASR_WS_EXAMPLE, "asr_key": "private-fixture-value"})
 
     def test_settings(self):
         with self.assertRaises(UserError):

@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
-from .config import UserError, resolve_asr_model, validate_asr_url
+from .config import UserError, being_asr_id, resolve_asr_model, validate_asr_url, validate_being_token
 
 MAX_RESPONSE = 1024 * 1024
 
@@ -127,6 +127,8 @@ class Transcriber:
         if not url:
             raise UserError("请在设置中填写直连 ASR 接口地址。")
         validate_asr_url(url)
+        if being_asr_id(url):
+            validate_being_token(self.config.get("asr_key"))
         if urlsplit(url).hostname == "openspeech.bytedance.com" and not self.config.get("asr_key"):
             raise UserError("请在设置中填写豆包语音识别的 API Key。")
         return url
@@ -136,14 +138,18 @@ class Transcriber:
         url = self.check()
         if not self.streaming:
             raise UserError("流式转写需要 WSS 地址。")
-        headers = {
-            "X-Api-Resource-Id": resolve_asr_model(url, self.config.get("asr_model", "")),
-            "X-Api-Connect-Id": str(uuid.uuid4()),
-            "X-Api-Request-Id": str(uuid.uuid4()),
-            "X-Api-Sequence": "-1",
-        }
-        if self.config.get("asr_key"):
-            headers["X-Api-Key"] = self.config["asr_key"]
+        if being_asr_id(url):
+            # Being supplies the upstream resource ID, request IDs and vendor credentials.
+            headers = {"Authorization": "Bearer " + self.config["asr_key"]}
+        else:
+            headers = {
+                "X-Api-Resource-Id": resolve_asr_model(url, self.config.get("asr_model", "")),
+                "X-Api-Connect-Id": str(uuid.uuid4()),
+                "X-Api-Request-Id": str(uuid.uuid4()),
+                "X-Api-Sequence": "-1",
+            }
+            if self.config.get("asr_key"):
+                headers["X-Api-Key"] = self.config["asr_key"]
         settings = {
             "user": {"uid": "being-computer-use"},
             "audio": {"format": "pcm", "codec": "raw", "rate": 16000, "bits": 16, "channel": 1},
@@ -172,6 +178,8 @@ class Transcriber:
             raise ASRError("语音输入不完整，本句未执行。", stage=stage, code="incomplete")
         except aiohttp.WSServerHandshakeError as exc:
             reason = "，请检查转写密钥和资源 ID" if exc.status in (401, 403) else ""
+            if reason and being_asr_id(url):
+                reason = "，请检查 Being 链接中的 ID 和 Token"
             raise ASRError(f"转写连接失败（HTTP {exc.status}）{reason}。", stage=stage, code="handshake",
                            status=exc.status, transient=exc.status in (408, 429) or 500 <= exc.status < 600) from None
         except TimeoutError:
