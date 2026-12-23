@@ -168,7 +168,7 @@ class Wire:
                     trace_error("wire_connect_error", exc, outcome="timeout", elapsed_ms=_elapsed(started))
                     raise UserError("连接网关超时，请检查网络后重试。") from None
                 trace("wire_connected", elapsed_ms=_elapsed(started))
-                link = Link(ws, self.config["model"])
+                link = Link(ws, self.config["model"], self.config.get("thinking", "off"))
                 reader = asyncio.create_task(link.read())
                 try:
                     yield link
@@ -214,9 +214,10 @@ def _trace_gateway_error(event, *, rpc, matched):
 
 
 class Link:
-    def __init__(self, ws, model):
+    def __init__(self, ws, model, thinking="off"):
         self.ws = ws
         self.model = model
+        self.thinking = "low" if str(thinking).strip().lower() == "low" else "off"
         self.pending = {}
         self.events = asyncio.Queue(maxsize=32)
         self.closed = False
@@ -290,19 +291,22 @@ class Link:
         try:
             refs = list(frame_seqs)
             trace("plan_request", image_count=sum(bool(im) for im in images), reference_count=len(refs), **meta)
-            async with asyncio.timeout(10):
-                await self.ws.send_json(
-                    dict(
-                        type="plan",
-                        kind=kind,
-                        request_id=rid,
-                        model=self.model,
-                        system=system,
-                        context=context,
-                        frame_seqs=refs,
-                        images=[base64.b64encode(im).decode("ascii") for im in images if im],
-                    )
-                )
+            thinking_low = self.thinking == "low"
+            payload = dict(
+                type="plan",
+                kind=kind,
+                request_id=rid,
+                model=self.model,
+                system=system,
+                context=context,
+                frame_seqs=refs,
+                images=[base64.b64encode(im).decode("ascii") for im in images if im],
+                enable_thinking=thinking_low,
+            )
+            if thinking_low:
+                payload["reasoning_effort"] = "low"
+            async with asyncio.timeout(15 if thinking_low else 10):
+                await self.ws.send_json(payload)
                 event = await future
             if event.get("type") in _TERMINAL:
                 raise GatewayError(event, planning=True)

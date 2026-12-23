@@ -4,7 +4,7 @@ import asyncio
 import re
 import time
 
-from .desktop import _keys, _number
+from .desktop import _keys, _number, scroll_step
 from .diagnostics import trace
 
 _CLICKS = ("click", "right_click", "double_click")
@@ -18,8 +18,8 @@ def _signature(action):
         fields = ("x", "y", "x2", "y2") if kind == "drag" else ("x", "y")
         return kind, None, tuple(_number(action.get(k), 0, 1000) for k in fields)
     if kind == "scroll":
-        dx = round(_number(action.get("delta_x", 0), -30, 30))
-        dy = round(_number(action.get("delta_y", 0 if dx else -5), -30, 30))
+        dx = scroll_step(action.get("delta_x", 0))
+        dy = scroll_step(action.get("delta_y", 0 if dx else -5))
         direction = tuple((n > 0) - (n < 0) for n in (dx, dy))
         return kind, direction, tuple(_number(action.get(k, 500), 0, 1000) for k in ("x", "y"))
     if kind in _KEYS:
@@ -198,13 +198,11 @@ class EffectGuard:
         return False
 
     def limit(self, now, waiting):
-        if self.stale >= 8:
-            return 'stale'
         if waiting:
             return 'loading' if now - self.loading_since >= 90 or now - self.since >= 150 else None
-        if self.rounds >= 3 or self.denied >= 10:
+        if self.denied >= 10:
             return 'correction'
-        if self.attempts >= 24 or self.idle >= 48 or self.controls >= 360 or now - self.since >= 90 + self.grace:
+        if self.attempts >= 120 or self.idle >= 120 or self.controls >= 600 or now - self.since >= 240 + self.grace:
             return 'unverified'
         return None
 

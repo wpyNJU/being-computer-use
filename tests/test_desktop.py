@@ -124,6 +124,13 @@ class DesktopTests(unittest.TestCase):
         self.mouse.click.assert_called_with("right", 1)
         self.assertTrue(self.action("scroll", delta_y=-4)["ok"])
         self.mouse.scroll.assert_called_once_with(0, -4)
+        self.assertTrue(self.action("scroll", delta_y=-500)["ok"])
+        self.mouse.scroll.assert_called_with(0, -5)
+        self.assertTrue(self.action("scroll", delta_y=300)["ok"])
+        self.mouse.scroll.assert_called_with(0, 3)
+        self.assertTrue(self.action("scroll", delta_y=-1500)["ok"])
+        self.mouse.scroll.assert_called_with(0, -10)
+        self.assertEqual(self.action("scroll", delta_y=5000)["error"], "out_of_range")
 
     def test_overlay_rejected_at_windows_dpi(self):
         self.d.blocked_rect = (300, 190, 50, 30)

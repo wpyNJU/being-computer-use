@@ -67,6 +67,15 @@ def _number(value, minimum, maximum):
     return value
 
 
+def scroll_step(value):
+    """Accept wheel steps (-30..30) or pixel-scale deltas (-3000..3000) and map to bounded steps."""
+    raw = _number(value, -3000, 3000)
+    if -30 <= raw <= 30:
+        return round(raw)
+    sign = 1 if raw > 0 else -1
+    return sign * max(3, min(10, round(abs(raw) / 100)))
+
+
 def _keys(spec):
     if isinstance(spec, str):
         spec = spec.split("+")
@@ -146,6 +155,20 @@ def install_escape(callback):
     return listener
 
 
+_KEY_LABELS = {
+    "cmd": "⌘", "ctrl": "Ctrl", "alt": "⌥", "shift": "⇧",
+    "enter": "↵", "space": "Space", "tab": "Tab", "esc": "Esc",
+    "backspace": "⌫", "delete": "⌦",
+    "left": "←", "right": "→", "up": "↑", "down": "↓",
+    "home": "Home", "end": "End", "page_up": "PgUp", "page_down": "PgDn",
+}
+
+
+def _format_keys(keys):
+    parts = [_KEY_LABELS.get(k, k.upper() if len(k) == 1 else k) for k in keys]
+    return " + ".join(parts)
+
+
 class Desktop:
     """Serialize input and release together. Capture has its own worker."""
 
@@ -161,6 +184,7 @@ class Desktop:
         self.passive_rect = None
         self.other_rects = ()
         self.filtered_capture = None
+        self.on_keys = None
         self.capture_excluded = False
         self.focused = False
         self.owns_keyboard = False
@@ -303,8 +327,8 @@ class Desktop:
             for point in path:
                 self._check_point(point)
         if kind == "scroll":
-            dx = round(_number(action.get("delta_x", 0), -30, 30))
-            dy = round(_number(action.get("delta_y", 0 if dx else -5), -30, 30))
+            dx = scroll_step(action.get("delta_x", 0))
+            dy = scroll_step(action.get("delta_y", 0 if dx else -5))
         if self._mouse is None:
             from pynput import mouse
 
@@ -352,15 +376,26 @@ class Desktop:
         if sys.platform == "darwin":
             self._keyboard_init()
 
+    def _emit_keys(self, keys, *, flash=False):
+        if self.on_keys is not None:
+            try:
+                self.on_keys(_format_keys(keys), flash)
+            except Exception:
+                pass
+
     def _up(self, keys):
         failed = False
+        changed = False
         for k in reversed(list(self._deadlines)):
             if k in keys:
                 try:
                     self._keyboard.release(self._key_codes.get(k, k))
                     del self._deadlines[k]
+                    changed = True
                 except Exception:
                     failed = True
+        if changed:
+            self._emit_keys(self.held_keys)
         if failed:
             raise RuntimeError("部分按键未能释放")
 
@@ -395,6 +430,7 @@ class Desktop:
                 self._keyboard.press(self._key_codes.get(k, k))
             else:
                 self._deadlines[k] = max(self._deadlines[k], until)
+        self._emit_keys(self.held_keys)
 
     def _chord(self, keys):
         # Modifier shortcuts are atomic; no Ctrl/Alt/Cmd survives the action.
@@ -419,6 +455,7 @@ class Desktop:
             self._press(keys, 0.08)
         finally:
             self.release()
+        self._emit_keys(keys, flash=True)
 
     def _key(self, kind, action):
         spec = action.get("keys", action.get("key"))

@@ -136,27 +136,52 @@ class TakeoverBar(_Surface):
         self.label = QLabel()
         self.label.setTextFormat(Qt.PlainText)
         self.label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.keys_badge = QLabel()
+        self.keys_badge.setTextFormat(Qt.PlainText)
+        self.keys_badge.setStyleSheet(
+            "color:#8cf4e8; font-size:12px; font-weight:600; background:#1f3842;"
+            " border:1px solid #488a8f; padding:2px 8px; border-radius:7px"
+        )
+        self.keys_badge.hide()
         self.clock = QLabel("00:00")
         self.clock.setStyleSheet("color:#a7e9de; font-size:12px")
         hint = QLabel("Esc 退出")
         hint.setStyleSheet("color:#d5d9eb; font-size:12px; background:#32354d; padding:4px 8px; border-radius:8px")
         row.addWidget(self.label, 1)
+        row.addWidget(self.keys_badge, 0, Qt.AlignVCenter)
         row.addWidget(self.clock)
         row.addWidget(hint, 0, Qt.AlignVCenter)
         self.timer = QTimer(self, interval=100)
         self.timer.timeout.connect(self._tick)
+        self._key_flash = QTimer(self, singleShot=True)
+        self._key_flash.timeout.connect(self._clear_keys)
         self.running = False
         self._elapsed = 0.0
 
     def start(self, goal: str):
         self.finish()
         area = self._area(QApplication.primaryScreen())
-        self.setFixedSize(min(area.width(), 342), 38)
+        self.setFixedSize(min(area.width(), 430), 38)
         self.move(area.center().x() - self.rect().center().x(), area.top())
         self.layout().activate()
         self.activity(goal)
         self.running = True
         self.resume()
+
+    def set_keys(self, text: str, flash: bool = False):
+        self._key_flash.stop()
+        if not text or not self.running:
+            self.keys_badge.clear()
+            self.keys_badge.hide()
+            return
+        self.keys_badge.setText(text)
+        self.keys_badge.show()
+        if flash:
+            self._key_flash.start(800)
+
+    def _clear_keys(self):
+        self.keys_badge.clear()
+        self.keys_badge.hide()
 
     def activity(self, text: str):
         line = " ".join(text.split()) or "正在接管"
@@ -166,6 +191,8 @@ class TakeoverBar(_Surface):
         if self.timer.isActive():
             self._elapsed += time.monotonic() - self._started
             self.timer.stop()
+        self._key_flash.stop()
+        self._clear_keys()
         self.hide()
 
     def resume(self):
@@ -177,6 +204,8 @@ class TakeoverBar(_Surface):
 
     def finish(self):
         self.timer.stop()
+        self._key_flash.stop()
+        self._clear_keys()
         self.hide()
         self.running = False
         self._elapsed = 0.0

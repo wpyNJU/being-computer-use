@@ -14,6 +14,7 @@ from .ui import Overlay
 
 class Bridge(QObject):
     event = Signal(str, tuple)
+    keys_changed = Signal(str, bool)
 
     def __init__(self, panel, preferences, settings):
         super().__init__(panel)
@@ -21,8 +22,10 @@ class Bridge(QObject):
         self.preferences = preferences
         self.settings = settings
         self.event.connect(self.display)
+        self.keys_changed.connect(self.panel.takeover.set_keys)
         self.trace_dir = preferences.path.parent / "diagnostics" if preferences is not None else None
         self.runtime = Runtime(settings, lambda name, *args: self.event.emit(name, args), self.trace_dir)
+        self.runtime.device.desktop.on_keys = self.keys_changed.emit
         self._affinity = {}
         if sys.platform == "darwin":
             self.runtime.device.desktop.filtered_capture = mac_capture

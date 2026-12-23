@@ -18,6 +18,7 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -115,6 +116,9 @@ QPushButton#voice:hover { background:#31505c; }
 QPushButton#quit:hover { color:#ffb8b8; background:#542d3a; }
 QLineEdit[field="true"] { padding:5px 8px; background:#222633; border:1px solid #404655; border-radius:8px; }
 QLineEdit[field="true"]:focus { border-color:#8edbcd; }
+QComboBox { padding:4px 8px; background:#222633; border:1px solid #404655; border-radius:8px; color:#f8faff; }
+QComboBox::drop-down { border:none; width:20px; }
+QComboBox QAbstractItemView { background:#222633; color:#f8faff; selection-background-color:#35465d; border:1px solid #404655; }
 QScrollBar:vertical { background:transparent; width:5px; margin:0; }
 QScrollBar::handle:vertical { background:#48505e; border-radius:2px; min-height:22px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
@@ -267,20 +271,29 @@ class Overlay(QWidget):
             custom.addWidget(key)
             url.textEdited.connect(lambda _text, target=key: target.clear())
             custom.addSpacing(4)
-        names = QHBoxLayout()
         self.asr_model_label = QLabel("转写模型")
-        for model, label in (("model", QLabel("执行与规划模型")), ("asr_model", self.asr_model_label)):
-            box = QVBoxLayout()
-            box.addWidget(label)
-            box.addWidget(field(model, label.text()))
-            names.addLayout(box, 3 if model == "asr_model" else 2)
-        custom.addLayout(names)
+        custom.addWidget(self.asr_model_label)
+        custom.addWidget(field("asr_model", self.asr_model_label.text()))
         self.fields["asr_url"].textChanged.connect(self._asr_url_changed)
-        hint = QLabel("执行与规划共用网关配置的模型。")
-        hint.setStyleSheet("color:#acb6c8; font-size:12px")
-        custom.addWidget(hint)
         form.addWidget(self.custom_fields)
-        form.addSpacing(5)
+        form.addSpacing(4)
+        model_row = QHBoxLayout()
+        model_row.addWidget(QLabel("模型 ID"))
+        model_edit = field("model", "qwen4-35b-a3b")
+        model_edit.setAccessibleName("模型 ID")
+        model_row.addWidget(model_edit, 1)
+        form.addLayout(model_row)
+        form.addSpacing(3)
+        think_row = QHBoxLayout()
+        think_row.addWidget(QLabel("慢脑思考"), 1)
+        self.thinking = QComboBox()
+        self.thinking.setAccessibleName("慢脑思考")
+        self.thinking.setFixedHeight(28)
+        self.thinking.addItem("关闭", "off")
+        self.thinking.addItem("低 (low)", "low")
+        think_row.addWidget(self.thinking)
+        form.addLayout(think_row)
+        form.addSpacing(2)
         self.allow = QCheckBox("允许查看屏幕并控制鼠标和键盘")
         form.addWidget(self.allow)
         note = QLabel(
@@ -315,7 +328,7 @@ class Overlay(QWidget):
 
     def _set_custom_endpoints(self, custom):
         self.error.clear()
-        self.settings_window.setFixedSize(358, min(508 if custom else 273, self.screen().availableGeometry().height() - 45))
+        self.settings_window.setFixedSize(358, min(550 if custom else 356, self.screen().availableGeometry().height() - 45))
         self.connection_title.setText("自定义接口" if custom else "Being 链接")
         self.custom_endpoints.setText("Being 链接" if custom else "自定义接口")
         self.being_link.setText("")
@@ -327,8 +340,8 @@ class Overlay(QWidget):
                 edit.setText(self._settings.get(key, ""))
             self._asr_url_changed(self.fields["asr_url"].text())
         else:
-            for edit in self.fields.values():
-                edit.setText("")
+            for key, edit in self.fields.items():
+                edit.setText(self._settings.get("model", "") if key == "model" else "")
             self._preview_being_link("")
         self.panel.verticalScrollBar().setValue(0)
         (self.fields["fast_url"] if custom else self.being_link).setFocus()
@@ -469,6 +482,8 @@ class Overlay(QWidget):
         else:
             self._set_custom_endpoints(False)
         self.allow.setChecked(self._settings.get("control_enabled", False))
+        idx = self.thinking.findData(self._settings.get("thinking", "off"))
+        self.thinking.setCurrentIndex(idx if idx >= 0 else 0)
         self.entry.setEnabled(False)
         self.mode.setEnabled(False)
         self.gear.setEnabled(False)
@@ -494,8 +509,8 @@ class Overlay(QWidget):
             if self.custom_endpoints.isChecked():
                 values = {k: w.text() for k, w in self.fields.items()}
             else:
-                values = dict(self._settings, being_link=self.being_link.text())
-            data = normalized({**values, "control_enabled": self.allow.isChecked()})
+                values = dict(self._settings, being_link=self.being_link.text(), model=self.fields["model"].text())
+            data = normalized({**values, "control_enabled": self.allow.isChecked(), "thinking": self.thinking.currentData()})
             for service in ("fast", "asr"):
                 if data[service + "_key"] and not data[service + "_url"]:
                     raise UserError("请填写密钥对应的地址。")
