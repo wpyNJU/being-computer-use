@@ -36,7 +36,7 @@ INTENT = (
 PLAN = (
     BASE
     + """判断当前目标进展。返回 decision(continue|replan|wait|need_human)、reply(供用户看的进展，没变化留空)。
-比较画面与执行记录，按键成功、动画或计时变化不代表有进展。区分按钮能执行的动作和界面当前状态。重复无效时改变策略，勿重复固定按键。仅加载时 wait。
+比较画面与执行记录，按键成功、动画或计时变化不代表有进展。区分按钮能执行的动作和界面当前状态。重复无效时改变策略，勿重复固定按键。仅真正加载中（进度条/白屏/转圈且无可点元素）才用 loading 或 wait；选关、选卡、菜单或有可点按钮时不要用 loading/wait。
 优先自主解决问题：遇到窗口不在前台、失焦、被遮挡、误点或当前路径不通时，应先通过 replan 自行切回目标窗口或换不同方案不断尝试；严禁以“步骤太多”“需要实时操作”“AI无法可靠完成”“建议人工游玩/操作”等理由推诿或交还人类——你本身就是实时操控系统，必须全力持续尝试，直到完成或用户主动停止；仅在遇到登录、验证码、支付、权限/敏感确认时才返回 need_human。
 如有 check，请比较第一张动作前图和最后一张动作后全屏。返回 verification 对象：step、expected（原样抄写）、
 outcome(progress|no_progress|unknown)、target_changed(布尔)、before、after（同一目标元素的前、后可见状态，各用简短文本）、evidence(具体目标差异)。
@@ -492,12 +492,11 @@ class Run:
                 now = time.monotonic()
                 limit = self.guard.limit(now, self.scene.waiting)
                 if limit:
-                    return self._pause(limit)
+                    # Hand off suspected stalls to the slow brain instead of truncating locally.
+                    self.monitor._request(dict(reason=limit, count=self.guard.attempts), self.steps, self.seq)
                 if self.scene.waiting:
                     fast_deadline = now + 15
                 elif not done or now >= fast_deadline:
-                    if self.guard.stale or self.guard.denied:
-                        return self._pause('stale' if self.guard.stale else 'correction')
                     raise UserError("执行服务超过 15 秒没有响应，已停止。")
                 advice = correction.result() if correction in done else {}
                 if advice.get("decision") == "need_human":
@@ -666,8 +665,6 @@ class Run:
             await ws.send_json(dict(ack, ok=False, executed=False, effect="stale_frame"))
             trace("action_skipped", step=self.steps, effect="stale_frame", **info)
             self.guard.stale += 1
-            if self.guard.stale >= 8:
-                return self._pause('stale')
             return
         if (event.get('guidance_revision', self.revision) != self.revision or
                 (frame_seq is None and self.resume_after > -float('inf')) or
@@ -689,7 +686,7 @@ class Run:
             return act, reason
         if act == "done":
             return act, text(raw, "summary") or text(raw, "reason") or text(raw, "reply")
-        if self.scene.waiting and act != 'key_up':
+        if self.scene.waiting and act != 'key_up' and time.monotonic() - self.guard.loading_since < 15:
             await ws.send_json(dict(ack, ok=False, executed=False, effect="waiting"))
             trace("action_skipped", step=self.steps, effect="waiting", **info)
             return
@@ -698,12 +695,8 @@ class Run:
         except ValueError:
             candidate = {}
         if act != 'key_up' and self.guard.rejects(candidate):
-            self.guard.denied += 1
-            await ws.send_json(dict(ack, ok=False, executed=False, effect='blocked_strategy'))
-            trace('action_skipped', step=self.steps, effect='blocked_strategy', **info)
-            self.monitor._request(dict(reason='blocked_strategy', count=self.guard.denied), self.steps, self.seq)
-            limit = self.guard.limit(time.monotonic(), False)
-            return self._pause(limit) if limit else None
+            # Do not block or pause locally; notify the slow brain to judge and guide.
+            self.monitor._request(dict(reason='repeated_strategy', count=self.guard.attempts), self.steps, self.seq)
         self.steps += 1
         if self.steps > 1000:
             raise UserError("已达单次任务动作上限，请确认后继续。")

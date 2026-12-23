@@ -83,22 +83,24 @@ class Effects(IsolatedAsyncioTestCase):
         await self.fire()
         await self.fire(dict(self.click, x=505))
         self.assertTrue(r.monitor.ready.is_set())
-        self.assertEqual((await self.fire(dict(self.click, action='double_click')))['effect'], 'blocked_strategy')
+        # Repeated clicks are not blocked locally; they execute and notify the slow brain.
+        self.assertTrue((await self.fire(dict(self.click, action='double_click')))['executed'])
         await r._guidance(self.ws, dict(decision='replan', directive='another route'))
         self.assertEqual((await self.fire(guidance_revision=0))['effect'], 'stale_guidance')
-        self.assertEqual((await self.fire(guidance_revision=1))['effect'], 'blocked_strategy')
         self.assertTrue((await self.fire(dict(self.click, x=820), guidance_revision=1))['executed'])
-        self.assertEqual(r.steps, 3)
+        self.assertEqual(r.steps, 4)
 
     async def test_negative_assessment_jitter_and_bounded_retries(self):
         r = self.run_task
         await self.fire()
         await r._guidance(self.ws, await self.proof(outcome='no_progress', target_changed=False))
         self.assertEqual(r.history[-1]['effect'], 'no_progress')
-        for _ in range(10):
-            self.assertFalse((await self.fire(dict(self.click, x=512)))['executed'])
-        self.assertEqual(self.outcome[0], 'need_human')
-        self.assertEqual(r.steps, 1)
+        r.monitor.ready.clear()
+        self.assertTrue((await self.fire(dict(self.click, x=512)))['executed'])
+        # Repeated action after negative assessment delegates judgment to the slow brain without local pause.
+        self.assertTrue(r.monitor.ready.is_set())
+        self.assertIsNone(self.outcome)
+        self.assertEqual(r.steps, 2)
 
     async def test_loading_survives_unknown_and_does_not_renew_forever(self):
         r = self.run_task

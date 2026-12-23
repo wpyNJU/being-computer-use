@@ -73,6 +73,9 @@ def scroll_step(value):
     if -30 <= raw <= 30:
         return round(raw)
     sign = 1 if raw > 0 else -1
+    if sys.platform == "darwin":
+        # macOS pynput scrolls in lines (kCGScrollEventUnitLine), ~3x gentler than Windows wheel notches.
+        return sign * max(12, min(30, round(abs(raw) / 25)))
     return sign * max(3, min(10, round(abs(raw) / 100)))
 
 
@@ -473,7 +476,7 @@ class Desktop:
             return
         if {"shift", "delete"} <= (set(names) | set(self._deadlines)):
             raise Rejected("protected_shortcut")
-        default = {"key_down": 3000, "key_hold": 350, "hotkey": 80}[kind]
+        default = {"key_down": 3000, "key_hold": 800, "hotkey": 80}[kind]
         duration = min(3000, max(50, _number(action.get("duration_ms", default), 0, 60000)))
         self._press(names, duration / 1000)
 

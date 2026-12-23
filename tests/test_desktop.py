@@ -125,11 +125,11 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(self.action("scroll", delta_y=-4)["ok"])
         self.mouse.scroll.assert_called_once_with(0, -4)
         self.assertTrue(self.action("scroll", delta_y=-500)["ok"])
-        self.mouse.scroll.assert_called_with(0, -5)
+        self.mouse.scroll.assert_called_with(0, -20 if sys.platform == "darwin" else -5)
         self.assertTrue(self.action("scroll", delta_y=300)["ok"])
-        self.mouse.scroll.assert_called_with(0, 3)
+        self.mouse.scroll.assert_called_with(0, 12 if sys.platform == "darwin" else 3)
         self.assertTrue(self.action("scroll", delta_y=-1500)["ok"])
-        self.mouse.scroll.assert_called_with(0, -10)
+        self.mouse.scroll.assert_called_with(0, -30 if sys.platform == "darwin" else -10)
         self.assertEqual(self.action("scroll", delta_y=5000)["error"], "out_of_range")
 
     def test_overlay_rejected_at_windows_dpi(self):
