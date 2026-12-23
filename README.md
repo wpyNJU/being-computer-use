@@ -7,7 +7,7 @@ Windows 和 macOS 上的单行悬浮输入栏。左侧切换语音，中间输�
   <img src="docs/voice.png" width="324" alt="语音输入栏">
 </p>
 
-上图为界面示例。应用通过一个 WSS 地址连接自部署的 Qwen4 视觉模型。语音由桌面端单独调用 ASR，网关不接收音频。项目不包含模型权重、托管服务、账号或密钥。
+上图为界面示例。本仓库只提供桌面客户端。应用通过 WSS 连接已部署的 Qwen4 网关。语音由桌面端单独调用 ASR，网关不接收音频。
 
 ## 打开应用
 
@@ -29,13 +29,13 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m being_cu
 ```
 
-首次打开时点击齿轮。先填写网关地址和网关密钥，保存后即可用文字提问。若原先的服务只支持二进制画面和动作消息，请先部署[统一网关](gateway/README.md)，以支持规划请求 `plan`。
+首次打开时点击齿轮，填写网关地址和网关密钥，保存后即可用文字提问。所用网关需支持同一条 WebSocket 连接上的执行和规划请求，无需在本机启动服务。
 
 | 设置 | 示例或用途 |
 | --- | --- |
 | Qwen4 执行与规划网关 | `wss://your-host.example/ws/cua`。本机调试可用 `ws://127.0.0.1:8790/ws/cua` |
-| 网关密钥 | 对应网关的 `GATEWAY_TOKEN`，与模型上游的密钥分开 |
-| 模型 | 默认 `qwen4-35b-a3b`。自带网关以服务端 `QWEN_MODEL` 的部署别名为准 |
+| 网关密钥 | 使用网关提供的访问密钥，与转写凭据分开配置 |
+| 模型 | 默认 `qwen4-35b-a3b`，实际使用的模型由网关决定 |
 | 转写地址 | 点击「填入示例」使用豆包纯转写 `wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async`，也可填兼容的 WSS 代理或 HTTPS 文件转写地址。本机调试允许回环 WS 和 HTTP |
 | 转写密钥 | 豆包使用语音识别服务的 `X-Api-Key`，HTTPS 使用对应服务的 Bearer 密钥。更换地址时要重新填写 |
 | 转写资源 ID 或模型 | WSS 默认使用 `volc.seedasr.sauc.duration`，按实际开通的资源修改。HTTPS 默认模型是 `whisper-1` |
@@ -54,7 +54,7 @@ py -3.12 -m venv .venv
 
 ## 执行与规划如何协作
 
-执行与规划共用一条 `/ws/cua` 连接，均调用自部署的 Qwen4，默认关闭 thinking，不回退到外部模型。
+执行与规划共用一条 WSS 连接。执行通过 `start_task` 启动，客户端发送 JPEG 帧，接收 `action` 后回传 `action_ack`。规划通过 `plan` 发送意图识别、策略、放大和验收请求，按 `request_id` 匹配 `plan_result`。模型推理参数由远端网关配置。
 
 1. 每轮输入建立连接后，规划模块先判断用户想对话、追问、停止还是操作桌面。语音和文字共用意图识别与上下文。
 2. 执行模块根据目标、JPEG 帧和动作回执决定下一步操作。普通模式全屏宽度上限为 1280 像素，目标约 3 FPS。游戏模式优先截取游戏区域，宽度上限为 768 像素，目标 8 FPS。采集频率和实际推理频率不同。按键可独立续时或释放，`wait` 不提前松键，单次按住最长 3 秒。
@@ -84,7 +84,7 @@ py -3.12 -m venv .venv
 
 ## 开发与验证
 
-[悬浮窗](being_cu/ui.py) · [会话控制](being_cu/runtime.py) · [桌面适配](being_cu/desktop.py) · [执行与规划](being_cu/brain.py) · [WSS 客户端](being_cu/wire.py) · [服务端协议](gateway/README.md)
+[悬浮窗](being_cu/ui.py) · [会话控制](being_cu/runtime.py) · [桌面适配](being_cu/desktop.py) · [执行与规划](being_cu/brain.py) · [WSS 客户端](being_cu/wire.py)
 
 在已安装依赖的虚拟环境中执行以下命令。测试使用模拟桌面、合成音频与本机回环服务，不需要真实密钥。
 

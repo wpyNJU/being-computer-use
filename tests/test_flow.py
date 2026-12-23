@@ -1,4 +1,4 @@
-"""Full client/gateway round trips with fake model and desktop, no private inputs."""
+"""Client WebSocket and ASR round trips with synthetic replies and a fake desktop."""
 
 import asyncio
 import base64
@@ -23,7 +23,11 @@ from being_cu.config import DEFAULTS, Preferences, UserError, normalized
 from being_cu.runtime import Conversation
 from being_cu.voice import Segments, to_wav
 from being_cu.wire import Wire, session
-from gateway.server import Config, make_app
+from tests.ws_peer import reply_to_client
+
+
+async def read_task_log(folder):
+    return await asyncio.to_thread(lambda: next(folder.glob("task-*.jsonl")).read_text(encoding="utf-8"))
 
 
 class Device:
@@ -71,27 +75,29 @@ class Flow(IsolatedAsyncioTestCase):
         self.barrier = asyncio.Event()
         self.barrier.set()
 
-        async def model(req):
-            data = await req.json()
-            self.assertEqual(data["model"], "qwen4-35b-a3b")
-            self.assertIs(data["chat_template_kwargs"]["enable_thinking"], False)
-            prompt = data["messages"][0]["content"]
+        async def plan(data):
             self.calls.append(data)
-            self.triggers.put_nowait(prompt)
+            self.triggers.put_nowait(data["kind"])
             await self.barrier.wait()
-            if prompt == INTENT:
-                ret = self.intent
-            elif prompt == REVIEW:
-                ret = self.reviews.pop(0)
-            elif prompt == ZOOM:
-                ret = {"detail": "已读取"}
-            elif prompt == PLAN:
-                ret = self.plan_reply
-            else:
-                ret = self.actions.pop(0)
-                if callable(ret):
-                    ret = ret(json.loads(data["messages"][1]["content"][0]["text"]))
-            return web.json_response({"choices": [{"message": {"content": json.dumps(ret)}}]})
+            self.assertEqual(data["model"], DEFAULTS["model"])
+            self.assertEqual(data["system"], {"intent": INTENT, "review": REVIEW, "zoom": ZOOM,
+                                              "plan": PLAN}[data["kind"]])
+            if data["kind"] == "intent":
+                return self.intent
+            if data["kind"] == "review":
+                return self.reviews.pop(0)
+            if data["kind"] == "zoom":
+                return {"detail": "已读取"}
+            return self.plan_reply
+
+        def act(task, jpeg):
+            self.calls.append({"type": "frame", "images": [base64.b64encode(jpeg).decode()]})
+            action = self.actions.pop(0)
+            return action(task) if callable(action) else action
+
+        async def cua(request):
+            self.sockets.append(request.path)
+            return await reply_to_client(request, plan, act)
 
         async def asr(req):
             self.assertEqual(req.headers["Authorization"], "Bearer speech")
@@ -102,28 +108,17 @@ class Flow(IsolatedAsyncioTestCase):
             return web.json_response({"text": "现在几点"})
 
         api = web.Application()
-        api.router.add_post("/v1/chat/completions", model)
+        api.router.add_get("/ws/cua", cua)
         api.router.add_post("/speech", asr)
-        upstream = TestServer(api)
-        await upstream.start_server()
-        self.addAsyncCleanup(upstream.close)
-
-        @web.middleware
-        async def count(request, handler):
-            self.sockets.append(request.path)
-            return await handler(request)
-
-        server = make_app(Config("fake", str(upstream.make_url("/v1"))))
-        server.middlewares.append(count)
-        self.gateway = TestServer(server)
-        await self.gateway.start_server()
-        self.addAsyncCleanup(self.gateway.close)
+        server = TestServer(api)
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
         config = dict(
             DEFAULTS,
-            fast_url=str(self.gateway.make_url("/ws/cua")).replace("http:", "ws:"),
+            fast_url=str(server.make_url("/ws/cua")).replace("http:", "ws:"),
             fast_key="fake",
             control_enabled=True,
-            asr_url=str(upstream.make_url("/speech")),
+            asr_url=str(server.make_url("/speech")),
             asr_key="speech",
             asr_model="local-asr",
         )
@@ -132,6 +127,13 @@ class Flow(IsolatedAsyncioTestCase):
         self.chat = Conversation(self.wire, self.device, lambda *args: self.messages.append(args))
         self.addAsyncCleanup(self.chat.close)
         self.addCleanup(self.barrier.set)
+
+    async def test_rejected_bearer_stops_before_sending_frames_or_plans(self):
+        self.wire.config["fast_key"] = "wrong"
+        with self.assertRaisesRegex(UserError, "HTTP 401"):
+            async with self.wire.connect():
+                self.fail("Unexpected connection")
+        self.assertFalse(self.calls)
 
     async def test_slow_upgrade_stops_before_intent(self):
         with patch("being_cu.wire.HANDSHAKE_SECONDS", 0):
@@ -144,14 +146,14 @@ class Flow(IsolatedAsyncioTestCase):
 
     async def test_invalid_execution_output_survives_gateway_close(self):
         folder = self.chat.trace_dir = Path(self.enterContext(TemporaryDirectory()))
-        self.actions = [{"action": "not_an_action", "text": "private"}]
+        self.actions = [{"type": "error", "code": "INVALID_ACTION", "message": "private"}]
         self.chat.submit("检查页面")
         await asyncio.wait_for(self.chat.turn, 4)
         self.assertTrue(any("第 1 帧" in str(m) and "不支持的动作" in str(m) for m in self.messages),
                         self.messages)
         self.assertNotIn("private", str(self.messages))
         self.assertNotIn("execute", [m for m, _ in self.device.events])
-        data = next(folder.glob("task-*.jsonl")).read_text()
+        data = await read_task_log(folder)
         records = [json.loads(line) for line in data.splitlines()]
         self.assertEqual(records[-1]["outcome"], "failed")
         error = next(rec for rec in records if rec["event"] == "wire_error")
@@ -166,7 +168,7 @@ class Flow(IsolatedAsyncioTestCase):
         self.reviews = [{"decision": "done", "evidence": "private-evidence", "reply": "成功"}]
         self.chat.submit("private-task")
         await asyncio.wait_for(self.chat.turn, 4)
-        data = next(folder.glob("task-*.jsonl")).read_text()
+        data = await read_task_log(folder)
         rows = [json.loads(line) for line in data.splitlines()]
         events = [r["event"] for r in rows]
         for event in ("task_start", "intent", "plan_request", "plan_response", "stream_start",
@@ -195,13 +197,13 @@ class Flow(IsolatedAsyncioTestCase):
         self.assertEqual(self.sockets, ["/ws/cua"])
         self.assertEqual([args[0]["action"] for m, args in self.device.events if m == "execute"],
                          ["click", "click", "scroll"])
-        checks = [c["messages"][1]["content"] for c in self.calls if c["messages"][0]["content"] == PLAN]
+        checks = [c for c in self.calls if c.get("kind") == "plan"]
         self.assertEqual(len(checks), 1)
-        self.assertEqual([part["type"] for part in checks[0]], ["text", "image_url", "image_url"])
-        context = json.loads(checks[0][0]["text"])
+        self.assertEqual(len(checks[0]["images"]) + len(checks[0]["frame_seqs"]), 2)
+        context = checks[0]["context"]
         self.assertEqual(context["correction"]["reason"], "same_area")
         self.assertEqual(len(context["recent"]), 2)
-        data = next(folder.glob("task-*.jsonl")).read_text()
+        data = await read_task_log(folder)
         rows = [json.loads(line) for line in data.splitlines()]
         events = [row["event"] for row in rows]
         trigger = rows[events.index("correction_trigger")]
@@ -277,12 +279,11 @@ class Flow(IsolatedAsyncioTestCase):
         await asyncio.wait_for(turn, 5)
         self.assertEqual(self.sockets, ["/ws/cua", "/ws/cua"])
         self.assertIn(("message", "assistant", "已确认登录"), self.messages)
-        self.assertEqual(self.calls[-1]["messages"][0]["content"], REVIEW)
+        self.assertEqual(self.calls[-1]["system"], REVIEW)
         self.assertGreaterEqual(len(self.calls) - sent, 2)
         for call in self.calls[sent:]:
-            parts = call["messages"][1]["content"]
-            images = [p["image_url"]["url"] for p in parts if p["type"] == "image_url"]
-            self.assertEqual(images, ["data:image/jpeg;base64," + base64.b64encode(fresh.getvalue()).decode()])
+            self.assertEqual(call["images"], [base64.b64encode(fresh.getvalue()).decode()])
+            self.assertFalse(call.get("frame_seqs"))
 
     async def test_stop_while_waiting_discards_late_handled(self):
         request_id = await self._pause_for_user()
@@ -310,7 +311,7 @@ class Flow(IsolatedAsyncioTestCase):
         await self.chat.turn
         self.assertIn(("message", "user", "现在几点"), self.messages)
         self.assertIn(("message", "assistant", "可以听到"), self.messages)
-        self.assertEqual(len(self.calls[0]["messages"][1]["content"]), 1)
+        self.assertEqual(self.calls[0]["images"], [])
         self.assertNotIn("audio", json.dumps(self.calls))
         self.assertFalse(self.device.armed)
 
@@ -350,9 +351,8 @@ class Flow(IsolatedAsyncioTestCase):
         self.assertTrue(any("缺少输入权限" in str(event) for event in self.messages))
         self.assertEqual([m for m, _ in self.device.events], ["release", "release"])
         for call in self.calls:
-            content = call["messages"][1]["content"]
-            self.assertEqual(len(content), 1)
-            self.assertFalse(json.loads(content[0]["text"])["screen_enabled"])
+            self.assertEqual(call["images"], [])
+            self.assertFalse(call["context"]["screen_enabled"])
 
     async def test_stale_and_duplicate(self):
         run = Run(self.wire, self.device, lambda *a: None, "测试", {})

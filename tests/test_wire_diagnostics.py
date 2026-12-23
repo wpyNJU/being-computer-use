@@ -126,7 +126,7 @@ class WireDiagnostics(IsolatedAsyncioTestCase):
         terminals = self.records("plan_response") + self.records("plan_error")
         self.assertEqual(len(requests), 2)
         self.assertEqual(len(terminals), 2)
-        for sent, received in zip(requests, terminals):
+        for sent, received in zip(requests, terminals, strict=True):
             self.assertRegex(sent["request_id"], "^[0-9a-f]{24}$")
             self.assertEqual(sent["request_id"], received["request_id"])
             self.assertEqual(sent["kind"], received["kind"])
@@ -134,6 +134,25 @@ class WireDiagnostics(IsolatedAsyncioTestCase):
         error = self.records("wire_error")[0]
         self.assertEqual(error["request_id"], requests[1]["request_id"])
         self.assertEqual((error["stage"], error["status_source"], error["status"]), ("planning", "field", 503))
+
+    async def test_pending_plans_do_not_block_actions_or_mix_up_out_of_order_replies(self):
+        async with asyncio.timeout(2), self.wire.connect() as link, asyncio.TaskGroup() as group:
+            plan = group.create_task(link.plan("plan", PRIVATE, {}, frame_seqs=(3, 4)))
+            first = await self.ws.outgoing.get()
+            zoom = group.create_task(link.plan("zoom", PRIVATE, {}, b"crop"))
+            second = await self.ws.outgoing.get()
+            self.assertEqual(first["frame_seqs"], [3, 4])
+            self.assertNotEqual(first["request_id"], second["request_id"])
+            action = dict(type="action", frame_seq=5, action={"action": "wait"})
+            self.ws.incoming.put_nowait(action)
+            self.assertEqual(await link.receive(), action)
+            self.ws.incoming.put_nowait(dict(type="plan_result", request_id=second["request_id"],
+                                             result={"detail": "ok"}))
+            self.assertEqual(await zoom, {"detail": "ok"})
+            self.assertFalse(plan.done())
+            self.ws.incoming.put_nowait(dict(type="plan_result", request_id=first["request_id"],
+                                             result={"decision": "continue"}))
+            self.assertEqual(await plan, {"decision": "continue"})
 
     async def test_connection_and_reader_failures_never_log_raw_exceptions(self):
         self.wire.http.ws_connect = Mock(side_effect=ConnectionError(PRIVATE))
