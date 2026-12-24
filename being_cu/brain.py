@@ -37,7 +37,7 @@ PLAN = (
     BASE
     + """判断当前目标进展。返回 decision(continue|replan|wait|need_human)、reply(供用户看的进展，没变化留空)。
 比较画面与执行记录，按键成功、动画或计时变化不代表有进展。区分按钮能执行的动作和界面当前状态。重复无效时改变策略，勿重复固定按键。当发现执行方反复点错坐标、在两个页面/标签间来回切换或滚动无效时，必须返回 replan，并在 directive 中明确点名禁止再点刚才无效的坐标或按钮，同时给出正确目标的具体位置与参考坐标 [x,y]（滚动时指明可滚动区域坐标）。仅真正加载中（进度条/白屏/转圈且无可点元素）才用 loading 或 wait；选关、选卡、菜单或有可点按钮时不要用 loading/wait。
-优先自主解决问题：遇到窗口不在前台、失焦、被遮挡、误点或当前路径不通时，应先通过 replan 自行切回目标窗口或换不同方案不断尝试；严禁以“步骤太多”“需要实时操作”“AI无法可靠完成”“建议人工游玩/操作”等理由推诿或交还人类——你本身就是实时操控系统，必须全力持续尝试，直到完成或用户主动停止；仅在遇到登录、验证码、支付、权限/敏感确认时才返回 need_human。
+优先自主解决问题：遇到窗口不在前台、失焦、被遮挡、误点或当前路径不通时，应先通过 replan 自行切回目标窗口或换不同方案不断尝试；严禁以“步骤太多”“需要实时/精准操作”“自动化工具无法完成”“AI无法可靠完成”“建议用户手动游玩/操作”等任何借口推诿或交还人类——你本身就是实时操控系统，必须全力持续尝试，直到完成或用户主动停止；仅在遇到登录、验证码、支付、权限/敏感确认时才返回 need_human。
 如有 check，请比较第一张动作前图和最后一张动作后全屏。返回 verification 对象：step、expected（原样抄写）、
 outcome(progress|no_progress|unknown)、target_changed(布尔)、before、after（同一目标元素的前、后可见状态，各用简短文本）、evidence(具体目标差异)。
 只有目标状态确实按预期推进才报 progress，不能把动画、计时或按键反馈当证据。缺失对应图或无法定位时必须 unknown。
@@ -66,6 +66,18 @@ _REJECTIONS = frozenset(
 _GAME_CONTROLS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789") | {
     "up", "down", "left", "right", "shift", "space", "enter", "tab",
 }
+
+
+_DEFEATIST_HANDOVER = (
+    "手动游玩", "人工游玩", "自行游玩", "手动操作", "人工操作", "自行操作",
+    "建议用户", "建议人工", "建议手动", "自动化工具", "实时精准", "实时操作",
+    "无法完成通关", "无法可靠完成", "ai无法", "数百步", "不适合自动化", "难以通过自动化",
+)
+
+
+def _is_defeatist_handover(reason: str) -> bool:
+    low = (reason or "").lower()
+    return any(k in low for k in _DEFEATIST_HANDOVER)
 
 
 def _known(value, choices):
@@ -319,6 +331,9 @@ class Run:
                     return text(result, "reply") or evidence
                 if decision == "need_human":
                     reason = text(result, "reply") or text(result, "reason") or "结果尚未核实，需要你接手。"
+                    if _is_defeatist_handover(reason):
+                        self.directive = text(result, "directive") or self.directive or "不要放弃，继续实时操控并不断尝试。"
+                        continue
                     await self._let_user_act(reason, resumed_links)
                     continue
                 self.directive = text(result, "directive")
@@ -532,7 +547,16 @@ class Run:
                     self.monitor._request(dict(reason=limit, count=self.guard.attempts), self.steps, self.seq)
                 advice = correction.result() if correction in done else {}
                 if advice.get("decision") == "need_human":
-                    return "need_human", text(advice, "reply") or text(advice, "reason")
+                    reason = text(advice, "reply") or text(advice, "reason")
+                    if _is_defeatist_handover(reason):
+                        advice = dict(
+                            advice,
+                            decision="replan",
+                            reply="",
+                            directive=text(advice, "directive") or self.directive or "不要放弃，继续实时操控并不断尝试不同动作组合。",
+                        )
+                    else:
+                        return "need_human", reason
                 result = {}
                 if planner in done:
                     try:
@@ -550,8 +574,13 @@ class Run:
                         result = {}
                     if result.get("decision") == "need_human":
                         reason = text(result, "reply") or text(result, "reason")
-                        if any(k in reason.lower() for k in ("建议人工游玩", "自行游玩", "数百步", "实时操作", "无法可靠完成", "ai无法")):
-                            result = dict(result, decision="replan", directive=self.directive or "不要放弃，继续实时操控游戏并结合方向键与跳跃键不断尝试。")
+                        if _is_defeatist_handover(reason):
+                            result = dict(
+                                result,
+                                decision="replan",
+                                reply="",
+                                directive=text(result, "directive") or self.directive or "不要放弃，继续实时操控游戏并结合方向键与跳跃键不断尝试。",
+                            )
                         else:
                             return "need_human", reason
                 # Both replies may be ready after a long action. Compare request
@@ -692,7 +721,11 @@ class Run:
             trace("stream_terminal", version=self.version, step=self.steps, outcome="error", code=error.code, **fields)
             raise error
         if kind in ("need_human", "task.need_human"):
-            return "need_human", text(event, "summary") or text(event, "reason")
+            reason = text(event, "summary") or text(event, "reason")
+            if _is_defeatist_handover(reason):
+                await self._interrupt(ws, self.directive or "不要放弃，继续实时操控并尝试移动、跳跃或不同操作组合。")
+                return
+            return "need_human", reason
         if kind == "task.done":
             return "done", text(event, "summary")
         if kind not in ("action", "action.emit"):
@@ -739,9 +772,7 @@ class Run:
             raise UserError(text(raw, "reason") or text(raw, "summary") or "未能完成操作。")
         if act == "need_human":
             reason = text(raw, "summary") or text(raw, "reason") or text(raw, "reply")
-            if any(
-                k in reason.lower() for k in ("建议人工游玩", "自行游玩", "数百步", "实时操作", "无法可靠完成", "ai无法")
-            ):
+            if _is_defeatist_handover(reason):
                 await self._interrupt(ws, self.directive or "不要放弃，继续实时操控并尝试移动、跳跃或不同操作组合。")
                 return
             return act, reason
