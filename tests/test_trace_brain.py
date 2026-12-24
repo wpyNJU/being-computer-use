@@ -32,11 +32,11 @@ class BrainTraceTests(IsolatedAsyncioTestCase):
         with patch("being_cu.brain.asyncio.sleep", side_effect=asyncio.CancelledError):
             with self.assertRaises(asyncio.CancelledError):
                 await self.run_task._frames(self.ws)
-        await self.run_task._interrupt(self.ws, "private")
+        await self.run_task._interrupt(self.ws, "guide-hint")
         self.assertEqual(self.events, [
             ("stream_start", dict(task_id=self.run_task.task_id, version=0, mode="office")),
             ("frame_sent", dict(seq=1, width=1200, height=600, jpeg_bytes=7)),
-            ("interrupt_sent", {}),
+            ("interrupt_sent", dict(hint="guide-hint")),
         ])
 
     async def test_mapped_metadata_and_skips_without_keystrokes(self):
@@ -104,12 +104,12 @@ class BrainTraceTests(IsolatedAsyncioTestCase):
 
     async def test_normal_action_does_not_preempt_manual_intervention(self):
         self.run_task._frames = AsyncMock()
-        self.run_task._plan = AsyncMock(return_value=dict(decision="need_human", scene="private", reply="private"))
+        self.run_task._plan = AsyncMock(return_value=dict(decision="need_human", scene="private", reply="请登录"))
         self.link.receive.return_value = dict(type="action", action={"action": "click"})
-        self.assertEqual(await self.run_task.stream(), ("need_human", "private"))
+        self.assertEqual(await self.run_task.stream(), ("need_human", "请登录"))
         self.device.assert_awaited_once_with("release")
         self.assertEqual(self.events, [
-            ("planner_decision", dict(version=1, step=0, decision="need_human", scene="unknown"))
+            ("planner_decision", dict(version=1, step=0, decision="need_human", scene="unknown", reply="请登录"))
         ])
 
     async def test_terminal_and_review_retry_no_claim_or_reply(self):

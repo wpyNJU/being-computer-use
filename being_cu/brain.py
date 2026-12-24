@@ -439,7 +439,9 @@ class Run:
                 )
                 crop = self.scene.crop
                 bounds = dict(zip(("x", "y", "x2", "y2"), crop)) if crop else {}
-                trace("stream_start", task_id=self.task_id, version=self.version, mode=self.scene.mode, **bounds)
+                guidance_text = self._start_guidance()
+                extra = dict(guidance=guidance_text[:400]) if guidance_text else {}
+                trace("stream_start", task_id=self.task_id, version=self.version, mode=self.scene.mode, **bounds, **extra)
             self.samples[self.seq] = started
             self.images[self.seq] = frame[0]
             self.images.pop(self.seq - 48, None)
@@ -539,7 +541,8 @@ class Run:
             hint = "近期操作可能陷入重复。请检查当前画面与目标，若没有进展，尝试其他可行路径。"
         trace("correction_decision", trigger=signal["reason"], step=signal["step"],
               decision=_known(result.get("decision"), ("continue", "replan", "wait", "need_human")),
-              advice=bool(hint))
+              advice=bool(hint),
+              **({k: v for k, v in (("directive", hint[:400]), ("reply", text(result, "reply", 200))) if v}))
         if hint:
             result = dict(result, directive=hint)
         return await self._guidance(ws, result)
@@ -600,7 +603,8 @@ class Run:
                         result = planner.result()
                         trace("planner_decision", version=self.version, step=self.steps,
                               decision=_known(result.get("decision"), ("continue", "replan", "wait", "need_human")),
-                              scene=_known(result.get("scene"), ("playing", "desktop", "menu", "paused", "loading", "results")))
+                              scene=_known(result.get("scene"), ("playing", "desktop", "menu", "paused", "loading", "results")),
+                              **({k: v for k, v in (("directive", text(result, "directive", 400)), ("reply", text(result, "reply", 200))) if v}))
                         failures = 0
                     except UserError:
                         failures += 1
@@ -691,6 +695,8 @@ class Run:
                 parts.append(
                     f"纠偏提醒：最近这些操作未达成预期（{summary}），禁止继续重复相同坐标或来回切换，请严格按最新指令更换目标位置或操作方式。"
                 )
+        if self.scene.mode == "game":
+            parts.append(GAME_GUIDANCE)
         return "\n".join(parts)[:3800]
 
     async def _guidance(self, ws, d):
@@ -731,7 +737,7 @@ class Run:
         self.cutoff = self.seq
         # The original endpoint also reads the text field for guidance.
         await ws.send_json(dict(type="interrupt", hint=hint, instruction=hint, text=hint))
-        trace("interrupt_sent")
+        trace("interrupt_sent", **({"hint": hint[:400]} if hint else {}))
 
     def _frame_info(self, event):
         seq = event.get("frame_seq", event.get("seq"))
