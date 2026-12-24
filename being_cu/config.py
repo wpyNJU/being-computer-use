@@ -23,7 +23,7 @@ _CUA_ROUTE = re.compile(re.escape(CUA_WS_EXAMPLE).replace(re.escape("{being_id}"
 _ASR_ROUTE = re.compile(re.escape(ASR_WS_EXAMPLE).replace(re.escape("{being_id}"), _BEING_ID))
 MODEL_CHOICES = ("qwen4-35b-a3b", "deepseek-v4.1-flash")
 DEFAULTS = {
-    "model": "qwen4-35b-a3b", "plan_model": "qwen4-35b-a3b", "fast_url": "", "fast_key": "", "control_enabled": False,
+    "model": "qwen4-35b-a3b", "plan_model": "deepseek-v4.1-flash", "fast_url": "", "fast_key": "", "control_enabled": False,
     "asr_url": ASR_WS_EXAMPLE, "asr_key": "", "asr_model": ASR_WS_MODEL, "thinking": "off",
     "resolution": "medium",
 }
@@ -174,8 +174,8 @@ def normalized(data):
     if cua_id and asr_id and (cua_id != asr_id or result["fast_key"] != result["asr_key"]):
         raise UserError("执行和转写需使用同一个 Being，请重新粘贴完整链接。")
     result["asr_model"] = resolve_asr_model(result["asr_url"], result["asr_model"])
-    plan_model = str(data.get("plan_model") or result.get("plan_model") or result["model"]).strip()
-    result["plan_model"] = plan_model or result["model"]
+    plan_model = str(data.get("plan_model") or result.get("plan_model") or DEFAULTS["plan_model"]).strip()
+    result["plan_model"] = plan_model or DEFAULTS["plan_model"]
     thinking = str(data.get("thinking", result.get("thinking", "off")) or "off").strip().lower()
     result["thinking"] = "low" if thinking in ("low", "true", "1", "on") else "off"
     resolution = str(data.get("resolution", result.get("resolution", "medium")) or "medium").strip().lower()

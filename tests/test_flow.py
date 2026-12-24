@@ -80,7 +80,7 @@ class Flow(IsolatedAsyncioTestCase):
             self.calls.append(data)
             self.triggers.put_nowait(data["kind"])
             await self.barrier.wait()
-            self.assertEqual(data["model"], DEFAULTS["model"])
+            self.assertEqual(data["model"], DEFAULTS["plan_model"])
             self.assertEqual(data["system"], {"intent": INTENT, "review": REVIEW, "zoom": ZOOM,
                                               "plan": PLAN}[data["kind"]])
             if data["kind"] == "intent":
