@@ -21,8 +21,9 @@ _LEGACY_CUA = "wss://115.190.110.32/cua/ws/cua"
 _BEING_ID = r"([A-Za-z0-9_-]{1,128})"
 _CUA_ROUTE = re.compile(re.escape(CUA_WS_EXAMPLE).replace(re.escape("{being_id}"), _BEING_ID))
 _ASR_ROUTE = re.compile(re.escape(ASR_WS_EXAMPLE).replace(re.escape("{being_id}"), _BEING_ID))
+MODEL_CHOICES = ("qwen4-35b-a3b", "deepseek-v4.1-flash")
 DEFAULTS = {
-    "model": "qwen4-35b-a3b", "fast_url": "", "fast_key": "", "control_enabled": False,
+    "model": "qwen4-35b-a3b", "plan_model": "qwen4-35b-a3b", "fast_url": "", "fast_key": "", "control_enabled": False,
     "asr_url": ASR_WS_EXAMPLE, "asr_key": "", "asr_model": ASR_WS_MODEL, "thinking": "off",
     "resolution": "medium",
 }
@@ -173,6 +174,8 @@ def normalized(data):
     if cua_id and asr_id and (cua_id != asr_id or result["fast_key"] != result["asr_key"]):
         raise UserError("执行和转写需使用同一个 Being，请重新粘贴完整链接。")
     result["asr_model"] = resolve_asr_model(result["asr_url"], result["asr_model"])
+    plan_model = str(data.get("plan_model") or result.get("plan_model") or result["model"]).strip()
+    result["plan_model"] = plan_model or result["model"]
     thinking = str(data.get("thinking", result.get("thinking", "off")) or "off").strip().lower()
     result["thinking"] = "low" if thinking in ("low", "true", "1", "on") else "off"
     resolution = str(data.get("resolution", result.get("resolution", "medium")) or "medium").strip().lower()
@@ -208,7 +211,7 @@ class Preferences:
                 raise UserError("设置文件无法读取，请重新配置。") from None
         saved = cfg.copy()
         cfg.pop("being_link", None)
-        for name in ("model", "asr_model", "thinking", "resolution"):
+        for name in ("model", "plan_model", "asr_model", "thinking", "resolution"):
             cfg[name] = os.getenv("BEING_" + name.upper(), cfg.get(name, DEFAULTS[name]))
         being_id = os.getenv("BEING_ID", "").strip()
         # Resolve ASR first. An upgrade must never look up or forward the old H20 key.

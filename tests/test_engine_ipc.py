@@ -91,6 +91,22 @@ class EngineAndIPCTests(unittest.IsolatedAsyncioTestCase):
                 ev = await ws.receive_json(timeout=2)
                 self.assertEqual(ev, {"type": "activity", "text": "点击"})
 
+    async def test_link_uses_separate_execution_and_planning_models(self):
+        from unittest.mock import AsyncMock
+        from being_cu.wire import Link
+
+        ws = AsyncMock()
+        link = Link(ws, "qwen4-35b-a3b", thinking="off", plan_model="deepseek-v4.1-flash")
+
+        async def reply(payload):
+            link._route({"type": "plan_result", "request_id": payload["request_id"], "result": {"decision": "continue"}})
+
+        ws.send_json.side_effect = reply
+        result = await link.plan("plan", "sys", {"goal": "test"})
+        self.assertEqual(result, {"decision": "continue"})
+        self.assertEqual(link.model, "qwen4-35b-a3b")
+        self.assertEqual(ws.send_json.await_args.args[0]["model"], "deepseek-v4.1-flash")
+
 
 if __name__ == "__main__":
     unittest.main()

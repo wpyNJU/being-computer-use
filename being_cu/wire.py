@@ -177,7 +177,12 @@ class Wire:
                     trace_error("wire_connect_error", exc, outcome="timeout", elapsed_ms=_elapsed(started))
                     raise UserError("连接网关超时，请检查网络后重试。") from None
                 trace("wire_connected", elapsed_ms=_elapsed(started))
-                link = Link(ws, self.config["model"], self.config.get("thinking", "off"))
+                link = Link(
+                    ws,
+                    self.config["model"],
+                    self.config.get("thinking", "off"),
+                    self.config.get("plan_model"),
+                )
                 reader = asyncio.create_task(link.read())
                 try:
                     yield link
@@ -223,9 +228,10 @@ def _trace_gateway_error(event, *, rpc, matched):
 
 
 class Link:
-    def __init__(self, ws, model, thinking="off"):
+    def __init__(self, ws, model, thinking="off", plan_model=None):
         self.ws = ws
         self.model = model
+        self.plan_model = plan_model or model
         self.thinking = "low" if str(thinking).strip().lower() == "low" else "off"
         self.pending = {}
         self.events = asyncio.Queue(maxsize=32)
@@ -305,7 +311,7 @@ class Link:
                 type="plan",
                 kind=kind,
                 request_id=rid,
-                model=self.model,
+                model=self.plan_model,
                 system=system,
                 context=context,
                 frame_seqs=refs,

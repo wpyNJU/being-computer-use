@@ -278,14 +278,24 @@ class Overlay(QWidget):
         form.addWidget(self.custom_fields)
         form.addSpacing(4)
         model_row = QHBoxLayout()
-        model_row.addWidget(QLabel("模型"), 1)
+        model_row.addWidget(QLabel("执行模型"), 1)
         self.model_combo = QComboBox()
-        self.model_combo.setAccessibleName("模型")
+        self.model_combo.setAccessibleName("执行模型")
         self.model_combo.setFixedHeight(28)
         self.model_combo.addItem("qwen4-35b-a3b", "qwen4-35b-a3b")
         self.model_combo.addItem("deepseek-v4.1-flash", "deepseek-v4.1-flash")
         model_row.addWidget(self.model_combo)
         form.addLayout(model_row)
+        form.addSpacing(3)
+        plan_model_row = QHBoxLayout()
+        plan_model_row.addWidget(QLabel("规划模型"), 1)
+        self.plan_model_combo = QComboBox()
+        self.plan_model_combo.setAccessibleName("规划模型")
+        self.plan_model_combo.setFixedHeight(28)
+        self.plan_model_combo.addItem("qwen4-35b-a3b", "qwen4-35b-a3b")
+        self.plan_model_combo.addItem("deepseek-v4.1-flash", "deepseek-v4.1-flash")
+        plan_model_row.addWidget(self.plan_model_combo)
+        form.addLayout(plan_model_row)
         form.addSpacing(3)
         think_row = QHBoxLayout()
         think_row.addWidget(QLabel("规划模型思考"), 1)
@@ -342,7 +352,7 @@ class Overlay(QWidget):
 
     def _set_custom_endpoints(self, custom):
         self.error.clear()
-        self.settings_window.setFixedSize(358, min(584 if custom else 390, self.screen().availableGeometry().height() - 45))
+        self.settings_window.setFixedSize(358, min(616 if custom else 422, self.screen().availableGeometry().height() - 45))
         self.connection_title.setText("自定义接口" if custom else "Being 链接")
         self.custom_endpoints.setText("Being 链接" if custom else "自定义接口")
         self.being_link.setText("")
@@ -498,6 +508,8 @@ class Overlay(QWidget):
         self.allow.setChecked(self._settings.get("control_enabled", False))
         midx = self.model_combo.findData(self._settings.get("model", "qwen4-35b-a3b"))
         self.model_combo.setCurrentIndex(midx if midx >= 0 else 0)
+        pidx = self.plan_model_combo.findData(self._settings.get("plan_model", self._settings.get("model", "qwen4-35b-a3b")))
+        self.plan_model_combo.setCurrentIndex(pidx if pidx >= 0 else 0)
         idx = self.thinking.findData(self._settings.get("thinking", "off"))
         self.thinking.setCurrentIndex(idx if idx >= 0 else 0)
         ridx = self.resolution.findData(self._settings.get("resolution", "medium"))
@@ -531,6 +543,7 @@ class Overlay(QWidget):
             data = normalized({
                 **values,
                 "model": self.model_combo.currentData(),
+                "plan_model": self.plan_model_combo.currentData(),
                 "control_enabled": self.allow.isChecked(),
                 "thinking": self.thinking.currentData(),
                 "resolution": self.resolution.currentData(),
