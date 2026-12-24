@@ -189,7 +189,7 @@ class Flow(IsolatedAsyncioTestCase):
 
         # Only the simulated executor chooses to scroll, and only with the new hint.
         def next_action(context):
-            return dict(action="scroll", delta_y=-5) if context.get("guidance") == hint else click
+            return dict(action="scroll", delta_y=-5) if hint in (context.get("guidance") or "") else click
 
         self.actions = [click, dict(click, x=402), next_action, dict(action="done")]
         self.reviews = [dict(decision="done", evidence="已出现")]
@@ -233,8 +233,8 @@ class Flow(IsolatedAsyncioTestCase):
         self.assertNotIn(("message", "assistant", "误判"), self.messages)
         self.assertEqual(sum(m == "execute" for m, _ in self.device.events), 1)
         # Intent, zoom and both reviews use the detail profile. Only zoom is cropped.
-        detail = [args for method, args in self.device.events if method == "capture" and args[0] == 1440]
-        self.assertEqual(detail, [(1440,), (1440, (340, 340, 660, 660)), (1440,), (1440,)])
+        detail = [args for method, args in self.device.events if method == "capture" and args[0] == 1080]
+        self.assertEqual(detail, [(1080,), (1080, (340, 340, 660, 660)), (1080,), (1080,)])
         self.assertEqual(self.device.events[-1][0], "release")
 
     async def _pause_for_user(self):

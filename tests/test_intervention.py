@@ -81,7 +81,7 @@ class Intervention(IsolatedAsyncioTestCase):
         ctx = json.loads(start["goal"])
         self.assertEqual((ctx["goal"], ctx["user"], ctx["directive"]), ("原目标", "原要求", ""))
         self.assertEqual(ctx["recent"][-1]["effect"], "user_reported_handled")
-        self.assertEqual(self.device.await_args_list[before].args, ("capture", 1280, None))
+        self.assertEqual(self.device.await_args_list[before].args, ("capture", 960, None))
         self.new.ws.close.assert_awaited_once()
         self.assertIn(("activity", "核对操作结果"), self.events)
 
@@ -110,9 +110,9 @@ class Intervention(IsolatedAsyncioTestCase):
             await self.runner.execute()
         self.new.ws.send_json.assert_not_awaited()
         self.runner.steps = 1000
-        with self.assertRaisesRegex(UserError, "上限"):
-            await self.runner._action(self.old.ws, dict(type="action", action="click"), [])
-        self.assertNotIn("execute", [c.args[0] for c in self.device.await_args_list])
+        self.device.return_value = dict(ok=True)
+        self.assertIsNone(await self.runner._action(self.old.ws, dict(type="action", action="click", x=500, y=500), []))
+        self.assertEqual(self.runner.steps, 1001)
 
     async def test_fail_and_stale_actions_cannot_request_user_or_take_control(self):
         self.runner.on_human = AsyncMock()
@@ -133,9 +133,10 @@ class Intervention(IsolatedAsyncioTestCase):
         self.device.return_value = dict(ok=False, error="target_not_focused")
         self.assertIsNone(await type_text())
         self.assertIsNone(await type_text())
-        self.assertEqual((await type_text())[0], "need_human")
+        self.assertIsNone(await type_text())
+        self.assertTrue(self.runner.monitor.ready.is_set())
         self.device.return_value = dict(ok=False, error="overlay_focused")
-        self.assertIn("编辑", (await type_text())[1])
+        self.assertIsNone(await type_text())
         self.assertIn(("activity", "输入文字"), self.events)
         self.assertNotIn("私密内容", str(self.events))
 

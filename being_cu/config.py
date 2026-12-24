@@ -24,6 +24,7 @@ _ASR_ROUTE = re.compile(re.escape(ASR_WS_EXAMPLE).replace(re.escape("{being_id}"
 DEFAULTS = {
     "model": "qwen4-35b-a3b", "fast_url": "", "fast_key": "", "control_enabled": False,
     "asr_url": ASR_WS_EXAMPLE, "asr_key": "", "asr_model": ASR_WS_MODEL, "thinking": "off",
+    "resolution": "medium",
 }
 
 
@@ -174,6 +175,8 @@ def normalized(data):
     result["asr_model"] = resolve_asr_model(result["asr_url"], result["asr_model"])
     thinking = str(data.get("thinking", result.get("thinking", "off")) or "off").strip().lower()
     result["thinking"] = "low" if thinking in ("low", "true", "1", "on") else "off"
+    resolution = str(data.get("resolution", result.get("resolution", "medium")) or "medium").strip().lower()
+    result["resolution"] = resolution if resolution in ("low", "medium", "high") else "medium"
     return result
 
 
@@ -205,7 +208,7 @@ class Preferences:
                 raise UserError("设置文件无法读取，请重新配置。") from None
         saved = cfg.copy()
         cfg.pop("being_link", None)
-        for name in ("model", "asr_model", "thinking"):
+        for name in ("model", "asr_model", "thinking", "resolution"):
             cfg[name] = os.getenv("BEING_" + name.upper(), cfg.get(name, DEFAULTS[name]))
         being_id = os.getenv("BEING_ID", "").strip()
         # Resolve ASR first. An upgrade must never look up or forward the old H20 key.

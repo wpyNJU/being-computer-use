@@ -85,7 +85,12 @@ class Effects(IsolatedAsyncioTestCase):
         self.assertTrue(r.monitor.ready.is_set())
         # Repeated clicks are not blocked locally; they execute and notify the slow brain.
         self.assertTrue((await self.fire(dict(self.click, action='double_click')))['executed'])
-        await r._guidance(self.ws, dict(decision='replan', directive='another route'))
+        await r._guidance(self.ws, dict(decision='replan', reply='一直在素材页和文稿页切换', directive='点击上方按钮 [300, 120]'))
+        interrupts = [c.args[0] for c in self.ws.send_json.await_args_list if c.args[0].get('type') == 'interrupt']
+        self.assertTrue(interrupts)
+        self.assertIn('一直在素材页和文稿页切换', interrupts[-1]['hint'])
+        self.assertIn('点击上方按钮 [300, 120]', interrupts[-1]['hint'])
+        self.assertIn('click(505,400)', interrupts[-1]['hint'])
         self.assertEqual((await self.fire(guidance_revision=0))['effect'], 'stale_guidance')
         self.assertTrue((await self.fire(dict(self.click, x=820), guidance_revision=1))['executed'])
         self.assertEqual(r.steps, 4)
@@ -102,13 +107,14 @@ class Effects(IsolatedAsyncioTestCase):
         self.assertIsNone(self.outcome)
         self.assertEqual(r.steps, 2)
 
-    async def test_loading_survives_unknown_and_does_not_renew_forever(self):
+    async def test_loading_survives_unknown_and_does_not_block_actions(self):
         r = self.run_task
         await r._guidance(self.ws, dict(decision='wait'))
         start = r.guard.loading_since
         await r._guidance(self.ws, dict(scene='unknown'))
         self.assertTrue(r.scene.waiting)
-        self.assertEqual((await self.fire())['effect'], 'waiting')
+        # Actions are not locally swallowed during waiting; fast brain can still act (e.g. close/navigate).
+        self.assertTrue((await self.fire())['executed'])
         self.assertIsNone(r.guard.limit(start+30, True))
         self.assertEqual(r.guard.limit(start+91, True), 'loading')
         await r._guidance(self.ws, dict(scene='desktop', decision='continue'))

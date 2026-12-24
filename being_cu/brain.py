@@ -22,7 +22,7 @@ SCENE = """scene 可选 playing（有真实可实时操控的画面证据）、d
 包含 confidence(0~1)、evidence(画面依据)、directive(给执行方的具体操作指导)。只在 playing 时附可选的
 game_crop [左,上,右,下]，相对全屏归一化到0~1000。
 directive 必须可执行、具体：
-- 操控软件/网页时：写清操作路径、目标位置和高效快捷键（macOS 用 cmd、Windows 用 ctrl，如聚焦地址栏、切窗口、搜索、回车确认等）。
+- 操控软件/网页时：写清操作路径、目标位置（尽量附全屏归一化参考坐标 [x,y]，范围 0~1000）和高效快捷键（macOS 用 cmd、Windows 用 ctrl，如聚焦地址栏、切窗口、搜索、回车确认等）。
 - 玩游戏（playing）时：执行方只看裁剪后的游戏画布、看不到页面周边文字，必须在 directive 中写清具体玩法、规则和键位（优先提取页面上的键位说明；未写明时给出常见候选键位如方向键/WASD、空格/Z/X/上箭头跳跃等并指导试探），以及当前避障、跳跃、过关策略。
 """
 INTENT = (
@@ -36,7 +36,7 @@ INTENT = (
 PLAN = (
     BASE
     + """判断当前目标进展。返回 decision(continue|replan|wait|need_human)、reply(供用户看的进展，没变化留空)。
-比较画面与执行记录，按键成功、动画或计时变化不代表有进展。区分按钮能执行的动作和界面当前状态。重复无效时改变策略，勿重复固定按键。仅真正加载中（进度条/白屏/转圈且无可点元素）才用 loading 或 wait；选关、选卡、菜单或有可点按钮时不要用 loading/wait。
+比较画面与执行记录，按键成功、动画或计时变化不代表有进展。区分按钮能执行的动作和界面当前状态。重复无效时改变策略，勿重复固定按键。当发现执行方反复点错坐标、在两个页面/标签间来回切换或滚动无效时，必须返回 replan，并在 directive 中明确点名禁止再点刚才无效的坐标或按钮，同时给出正确目标的具体位置与参考坐标 [x,y]（滚动时指明可滚动区域坐标）。仅真正加载中（进度条/白屏/转圈且无可点元素）才用 loading 或 wait；选关、选卡、菜单或有可点按钮时不要用 loading/wait。
 优先自主解决问题：遇到窗口不在前台、失焦、被遮挡、误点或当前路径不通时，应先通过 replan 自行切回目标窗口或换不同方案不断尝试；严禁以“步骤太多”“需要实时操作”“AI无法可靠完成”“建议人工游玩/操作”等理由推诿或交还人类——你本身就是实时操控系统，必须全力持续尝试，直到完成或用户主动停止；仅在遇到登录、验证码、支付、权限/敏感确认时才返回 need_human。
 如有 check，请比较第一张动作前图和最后一张动作后全屏。返回 verification 对象：step、expected（原样抄写）、
 outcome(progress|no_progress|unknown)、target_changed(布尔)、before、after（同一目标元素的前、后可见状态，各用简短文本）、evidence(具体目标差异)。
@@ -220,7 +220,7 @@ class Run:
         self.guard = EffectGuard()
         self.revision = self.cutoff = 0
         self.images = {}
-        self.executed_ids = set()  # Bounded by the task's 1000-step ceiling.
+        self.executed_ids = {}  # Bounded insertion-ordered set for replay protection.
         self.resume_after = -float('inf')
         self.last_advice = 0.0
         self.scene.observe(intent, time.monotonic())
@@ -470,14 +470,12 @@ class Run:
         planner = asyncio.create_task(self._plan())
         correction = asyncio.create_task(self._correct())
         receive = asyncio.create_task(self.wire.receive())
-        fast_deadline = time.monotonic() + 15
         failures = 0
         seen = deque(maxlen=128)
         try:
             while True:
                 done, _ = await asyncio.wait(
                     {frames, planner, correction, receive},
-                    timeout=max(0.0, fast_deadline - time.monotonic()),
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 # A final error and a failed write can become ready together. Preserve
@@ -494,10 +492,6 @@ class Run:
                 if limit:
                     # Hand off suspected stalls to the slow brain instead of truncating locally.
                     self.monitor._request(dict(reason=limit, count=self.guard.attempts), self.steps, self.seq)
-                if self.scene.waiting:
-                    fast_deadline = now + 15
-                elif not done or now >= fast_deadline:
-                    raise UserError("执行服务超过 15 秒没有响应，已停止。")
                 advice = correction.result() if correction in done else {}
                 if advice.get("decision") == "need_human":
                     return "need_human", text(advice, "reply") or text(advice, "reason")
@@ -548,10 +542,7 @@ class Run:
                     planner = asyncio.create_task(self._plan())
                 if receive in done:
                     event = receive.result()
-                    previous = self.steps
                     out = await self._action(ws, event, seen)
-                    if self.steps > previous and self.history[-1]['effect'] != 'rejected':
-                        fast_deadline = time.monotonic() + 15
                     if out:
                         return out
                     receive = asyncio.create_task(self.wire.receive())
@@ -566,6 +557,37 @@ class Run:
         trace('progress_pause', trigger=cause, step=self.steps, count=self.guard.attempts)
         return 'need_human', '持续等待或多轮操作仍无法确认进展，已暂停，请检查画面。'
 
+    def _recent_ineffective_summary(self):
+        seen = []
+        for item in reversed(self.history):
+            act = item.get("action")
+            if act in ("click", "double_click", "right_click") and "x" in item and "y" in item:
+                desc = f"{act}({int(round(item['x']))},{int(round(item['y']))})"
+            elif act == "scroll":
+                desc = f"scroll(dx={int(round(item.get('delta_x', 0)))},dy={int(round(item.get('delta_y', 0)))})"
+            else:
+                continue
+            if desc not in seen:
+                seen.append(desc)
+            if len(seen) >= 3:
+                break
+        return "、".join(seen)
+
+    def _compose_hint(self, d, reply):
+        parts = []
+        if reply and reply not in self.directive:
+            parts.append(f"当前判断：{reply}")
+        if self.directive:
+            parts.append(f"执行指令：{self.directive}" if parts else self.directive)
+        verification = d.get("verification") if isinstance(d.get("verification"), dict) else {}
+        if d.get("decision") == "replan" or verification.get("outcome") == "no_progress":
+            summary = self._recent_ineffective_summary()
+            if summary:
+                parts.append(
+                    f"纠偏提醒：最近这些操作未达成预期（{summary}），禁止继续重复相同坐标或来回切换，请严格按最新指令更换目标位置或操作方式。"
+                )
+        return "\n".join(parts)[:3800]
+
     async def _guidance(self, ws, d):
         if self.guard.assess(d, time.monotonic()):
             # Preserve the event already awaited by the correction worker.
@@ -575,6 +597,7 @@ class Run:
             self.monitor.unchanged = 0
             self.monitor.last_request = -float('inf')
         old = self.directive
+        prev_reply = self.last_reply
         self.directive = text(d, "directive") or self.directive
         reply = text(d, "reply", 160)
         if reply and reply != self.last_reply and d.get("decision") != "done":
@@ -585,17 +608,17 @@ class Run:
         changed = self.scene.observe(d, now)
         if waiting != self.scene.waiting:
             trace('wait_transition', waiting=self.scene.waiting, step=self.steps)
-            if waiting:
+            if self.scene.waiting:
                 self.guard.loading_since = now
             else:
-                self.resume_after = now
                 self.guard.end_loading(now)
         if changed:
             return True
-        if self.scene.waiting:
-            await self.device("release")
-        if self.directive != old or d.get('decision') == 'replan':
-            await self._interrupt(ws, self.directive)
+        new_reply = bool(reply and reply != prev_reply and d.get("decision") != "done")
+        if self.directive != old or d.get('decision') == 'replan' or new_reply:
+            hint = self._compose_hint(d, reply if new_reply else "")
+            if hint:
+                await self._interrupt(ws, hint)
         return False
 
     async def _interrupt(self, ws, hint):
@@ -686,10 +709,6 @@ class Run:
             return act, reason
         if act == "done":
             return act, text(raw, "summary") or text(raw, "reason") or text(raw, "reply")
-        if self.scene.waiting and act != 'key_up' and time.monotonic() - self.guard.loading_since < 15:
-            await ws.send_json(dict(ack, ok=False, executed=False, effect="waiting"))
-            trace("action_skipped", step=self.steps, effect="waiting", **info)
-            return
         try:
             candidate = map_action(raw, self.scene.crop)
         except ValueError:
@@ -698,8 +717,6 @@ class Run:
             # Do not block or pause locally; notify the slow brain to judge and guide.
             self.monitor._request(dict(reason='repeated_strategy', count=self.guard.attempts), self.steps, self.seq)
         self.steps += 1
-        if self.steps > 1000:
-            raise UserError("已达单次任务动作上限，请确认后继续。")
         action = {"action": act}
         before = self.images.get(frame_seq)
         try:
@@ -740,7 +757,9 @@ class Run:
         # Commit the local result before yielding to the network. An ambiguous
         # write must not make an already executed action safe to replay.
         if tracked and ok and not observed:
-            self.executed_ids.add(aid)
+            self.executed_ids[aid] = None
+            if len(self.executed_ids) > 2048:
+                self.executed_ids.pop(next(iter(self.executed_ids)))
         record = _numbers(action, ("x", "y", "x2", "y2", "delta_x", "delta_y", "duration_ms"))
         if "keys" in action:
             record["keys"] = action["keys"]
@@ -757,7 +776,7 @@ class Run:
         record.update(step=self.steps, expected=text(raw, 'expected', 240) or text(raw, 'expected_effect', 240))
         if ok:
             self.guard.ack(action, record, before, self.scene.mode, self.steps, time.monotonic())
-        else:
+        elif result.get("error") != "overlay_focused":
             self.guard.denied += 1
         checking = self.monitor.ready.is_set()
         self.monitor.observe(action, result, record, before=before, mode=self.scene.mode, step=self.steps,
@@ -781,10 +800,10 @@ class Run:
                   held_count=len(held) if isinstance(held, (list, tuple)) else 0,
                   remaining_ms=max((n for n in durations if type(n) is int and 0 <= n <= 3000), default=0))
         if not ok and result.get("error") == "overlay_focused":
-            return 'editing', '正在编辑新指令，已停止原任务。'
+            return None
         if not ok and result.get("error") == "target_not_focused":
             self.focus_misses += 1
             if self.focus_misses >= 3:
-                return "need_human", "请先点一下要操作的目标窗口。"
+                self.monitor._request(dict(reason='target_not_focused', count=self.focus_misses), self.steps, self.seq)
         elif ok and not observed and act != "key_up":
             self.focus_misses = 0

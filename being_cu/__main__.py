@@ -149,6 +149,8 @@ def main():
         panel.message("system", warning)
     if not settings["fast_url"]:
         panel.status("请先配置网关", False)
+    elif settings.get("asr_url"):
+        bridge.runtime.send("voice", True)
     panel.show()
     return app.exec()
 

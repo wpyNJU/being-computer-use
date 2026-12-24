@@ -12,10 +12,15 @@ from PIL import Image
 
 # Maximum encoded widths in pixels. The pointer and frame header keep the
 # original monitor coordinates, independent of scaling and the active crop.
-GAME_WIDTH = 768
-FULL_WIDTH = 1280
-DETAIL_WIDTH = 1440
-JPEG_QUALITY = 88
+GAME_WIDTH = 576
+FULL_WIDTH = 960
+DETAIL_WIDTH = 1080
+JPEG_QUALITY = 80
+RESOLUTION_PROFILES = {
+    "low": {"game": 480, "full": 768, "detail": 960, "quality": 72},
+    "medium": {"game": GAME_WIDTH, "full": FULL_WIDTH, "detail": DETAIL_WIDTH, "quality": JPEG_QUALITY},
+    "high": {"game": 768, "full": 1280, "detail": 1440, "quality": 85},
+}
 
 _POINTER = {"move", "click", "double_click", "right_click", "scroll", "drag"}
 _KEYBOARD = {"hotkey", "key_down", "key_up", "key_hold"}
@@ -192,6 +197,7 @@ class Desktop:
         self.focused = False
         self.owns_keyboard = False
         self.cancelled = lambda: False
+        self.resolution = "medium"
         # MSS uses points on macOS, physical pixels on DPI-aware Windows processes.
         self.scale = 1.0
 
@@ -258,9 +264,22 @@ class Desktop:
                 image.paste((32, 34, 40), mask)
         return image
 
+    def resolve_capture(self, max_width: int = FULL_WIDTH) -> tuple[int, int]:
+        """Resolve requested width and JPEG quality using the active resolution tier."""
+        requested = int(_number(max_width, 1, 4096))
+        tier = self.resolution if self.resolution in RESOLUTION_PROFILES else "medium"
+        profile = RESOLUTION_PROFILES[tier]
+        if tier == "medium":
+            return requested, profile["quality"]
+        mapped = {GAME_WIDTH: profile["game"], FULL_WIDTH: profile["full"], DETAIL_WIDTH: profile["detail"]}
+        if requested in mapped:
+            return mapped[requested], profile["quality"]
+        scaled = max(1, min(4096, round(requested * profile["full"] / FULL_WIDTH)))
+        return scaled, profile["quality"]
+
     def capture(self, max_width: int = FULL_WIDTH, crop: tuple | None = None) -> tuple[bytes, int, int]:
         """Return JPEG and the uncropped monitor size in the pointer's coordinate system."""
-        width = int(_number(max_width, 1, 4096))
+        width, quality = self.resolve_capture(max_width)
         monitor = self._monitor()
         w, h = monitor["width"], monitor["height"]
         x1, y1, x2, y2 = 0, 0, w, h
@@ -280,7 +299,7 @@ class Desktop:
                 reducing_gap=2.0,
             )
         data = io.BytesIO()
-        image.save(data, "JPEG", quality=JPEG_QUALITY)
+        image.save(data, "JPEG", quality=quality)
         return data.getvalue(), w, h
 
     def _point(self, x, y):

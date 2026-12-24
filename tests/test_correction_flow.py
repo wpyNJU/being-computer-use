@@ -100,7 +100,7 @@ class CorrectionFlow(IsolatedAsyncioTestCase):
         self.assertTrue((await self.click("c"))["executed"])
         self.assertEqual(self.wire.plan.await_count, 1)
         self.allow_result.set()
-        self.assertEqual(await asyncio.wait_for(self.hints.get(), 1), "检查其他区域")
+        self.assertIn("检查其他区域", await asyncio.wait_for(self.hints.get(), 1))
         self.assertEqual(self.run_task.version, 1)
         await asyncio.wait_for(self.frames.get(), 1)
         self.assertTrue((await self.click("d"))["executed"])

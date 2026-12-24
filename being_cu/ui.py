@@ -293,6 +293,17 @@ class Overlay(QWidget):
         self.thinking.addItem("低 (low)", "low")
         think_row.addWidget(self.thinking)
         form.addLayout(think_row)
+        form.addSpacing(3)
+        res_row = QHBoxLayout()
+        res_row.addWidget(QLabel("画面分辨率"), 1)
+        self.resolution = QComboBox()
+        self.resolution.setAccessibleName("画面分辨率")
+        self.resolution.setFixedHeight(28)
+        self.resolution.addItem("低 (768p)", "low")
+        self.resolution.addItem("中 (960p)", "medium")
+        self.resolution.addItem("高 (1280p)", "high")
+        res_row.addWidget(self.resolution)
+        form.addLayout(res_row)
         form.addSpacing(2)
         self.allow = QCheckBox("允许查看屏幕并控制鼠标和键盘")
         form.addWidget(self.allow)
@@ -328,7 +339,7 @@ class Overlay(QWidget):
 
     def _set_custom_endpoints(self, custom):
         self.error.clear()
-        self.settings_window.setFixedSize(358, min(550 if custom else 356, self.screen().availableGeometry().height() - 45))
+        self.settings_window.setFixedSize(358, min(584 if custom else 390, self.screen().availableGeometry().height() - 45))
         self.connection_title.setText("自定义接口" if custom else "Being 链接")
         self.custom_endpoints.setText("Being 链接" if custom else "自定义接口")
         self.being_link.setText("")
@@ -484,6 +495,8 @@ class Overlay(QWidget):
         self.allow.setChecked(self._settings.get("control_enabled", False))
         idx = self.thinking.findData(self._settings.get("thinking", "off"))
         self.thinking.setCurrentIndex(idx if idx >= 0 else 0)
+        ridx = self.resolution.findData(self._settings.get("resolution", "medium"))
+        self.resolution.setCurrentIndex(ridx if ridx >= 0 else 1)
         self.entry.setEnabled(False)
         self.mode.setEnabled(False)
         self.gear.setEnabled(False)
@@ -510,7 +523,12 @@ class Overlay(QWidget):
                 values = {k: w.text() for k, w in self.fields.items()}
             else:
                 values = dict(self._settings, being_link=self.being_link.text(), model=self.fields["model"].text())
-            data = normalized({**values, "control_enabled": self.allow.isChecked(), "thinking": self.thinking.currentData()})
+            data = normalized({
+                **values,
+                "control_enabled": self.allow.isChecked(),
+                "thinking": self.thinking.currentData(),
+                "resolution": self.resolution.currentData(),
+            })
             for service in ("fast", "asr"):
                 if data[service + "_key"] and not data[service + "_url"]:
                     raise UserError("请填写密钥对应的地址。")

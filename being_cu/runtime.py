@@ -19,7 +19,8 @@ from .desktop import Desktop, FULL_WIDTH, JPEG_QUALITY, KEYBOARD_INPUT, install_
 from .diagnostics import record_asr_error, task_trace, trace, trace_error
 from .wire import Wire, session
 
-STOP = {"停止", "停止操作", "停一下", "暂停操作", "取消任务", "退出语音模式", "退出语音", "退出", "stop"}
+EXIT_VOICE = {"退出语音模式", "退出语音"}
+STOP = {"停止", "停止操作", "停一下", "暂停操作", "取消任务", "退出", "stop"} | EXIT_VOICE
 
 
 def _mac_control_name():
@@ -96,8 +97,9 @@ class Devices:
             dimensions = {}
             with suppress(OSError), Image.open(io.BytesIO(result[0]), formats=["JPEG"]) as image:
                 dimensions = dict(jpeg_width=image.width, jpeg_height=image.height)
-            trace("capture", width=result[1], height=result[2], max_width=args[0] if args else FULL_WIDTH,
-                  jpeg_quality=JPEG_QUALITY, **dimensions,
+            req_width, quality = self.desktop.resolve_capture(args[0] if args else FULL_WIDTH)
+            trace("capture", width=result[1], height=result[2], max_width=req_width,
+                  jpeg_quality=quality, **dimensions,
                   cropped=len(args) > 1 and args[1] is not None, jpeg_bytes=len(result[0]),
                   elapsed_ms=round((time.monotonic() - started) * 1000))
         if method == "execute" and self.emit and result.get("error") == "overlay_blocked":
@@ -171,12 +173,13 @@ class Conversation:
         utterance = message.strip()
         if not utterance:
             return
-        stopping = utterance.lower().strip("，。！.! ") in STOP
+        cleaned = utterance.lower().strip("，。！.! ")
+        stopping = cleaned in STOP
         if self.pending_human is not None and not stopping:
             return
         self.emit("message", "user", utterance)
         if stopping:
-            self.stop()
+            self.stop(keep_voice=spoken and cleaned not in EXIT_VOICE)
             return
         self.generation += 1
         self.device.cancelled.set()
@@ -353,12 +356,13 @@ class Conversation:
                     self.emit("voice", False)
                     self._idle()
 
-    def stop(self):
+    def stop(self, *, keep_voice=False):
         self.generation += 1
         self.device.cancelled.set()
         if self.turn and not self.turn.done():
             self.turn.cancel()
-        self.set_voice(False)
+        if not keep_voice:
+            self.set_voice(False)
         self.reconnecting = False
         self.release_task = asyncio.create_task(self._confirm_stop(self.generation))
 
@@ -368,7 +372,7 @@ class Conversation:
         except Exception:
             status = "未能确认松键，请检查键盘"
         else:
-            status = "已停止"
+            status = "正在聆听" if self.mic and not self.mic.done() else "已停止"
         if generation == self.generation:
             self.emit("status", status, False)
 
@@ -389,6 +393,7 @@ class Runtime(threading.Thread):
         self.settings, self.emit = settings, emit
         self.chat = None
         self.device = Devices(self.stop_now, emit)
+        self.device.desktop.resolution = settings.get("resolution", "medium")
         self.loop = asyncio.new_event_loop()
 
     def send(self, command, *args):
@@ -405,9 +410,10 @@ class Runtime(threading.Thread):
             self.chat.stop()
             self.chat.history.clear()
             self.chat.wire.config = args[0]
+            self.device.desktop.resolution = args[0].get("resolution", "medium")
             self.emit("status", "设置已保存", False)
         elif command == "stop":
-            self.chat.stop()
+            self.chat.stop(keep_voice=True)
         elif command == "handled":
             self.chat.handled(*args)
         elif command == "voice":
