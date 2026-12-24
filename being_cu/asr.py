@@ -15,6 +15,7 @@ import aiohttp
 from .config import UserError, being_asr_id, resolve_asr_model, validate_asr_url, validate_being_token
 
 MAX_RESPONSE = 1024 * 1024
+ASR_CONNECT_TIMEOUTS = (5, 8)
 ASR_CONTEXT_MAX_ITEMS = 8
 ASR_CONTEXT_MAX_ITEM_CHARS = 200
 ASR_CONTEXT_MAX_CHARS = 800
@@ -206,10 +207,24 @@ class Transcriber:
         reader = None
         stage = "connect"
         try:
-            async with asyncio.timeout(8):
-                ws = await self.http.ws_connect(url, headers=headers, max_msg_size=MAX_RESPONSE, compress=0)
-                stage = "configure"
-                await ws.send_bytes(_packet(1, json.dumps(settings).encode()))
+            for attempt, timeout in enumerate(ASR_CONNECT_TIMEOUTS):
+                stage = "connect"
+                try:
+                    async with asyncio.timeout(timeout):
+                        ws = await self.http.ws_connect(url, headers=headers, max_msg_size=MAX_RESPONSE, compress=0)
+                        stage = "configure"
+                        await ws.send_bytes(_packet(1, json.dumps(settings).encode()))
+                    break
+                except TimeoutError:
+                    if ws is not None:
+                        with suppress(TimeoutError, aiohttp.ClientError, ConnectionError):
+                            await asyncio.wait_for(ws.close(), 1)
+                        ws = None
+                    if attempt + 1 >= len(ASR_CONNECT_TIMEOUTS):
+                        raise
+                    if not being_asr_id(url):
+                        headers["X-Api-Connect-Id"] = str(uuid.uuid4())
+                        headers["X-Api-Request-Id"] = str(uuid.uuid4())
             reader = asyncio.create_task(_receive(ws))
             stage = "send_audio"
             async for pcm, last in packets:

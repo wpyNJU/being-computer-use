@@ -431,3 +431,52 @@ class AsrContextTest(IsolatedAsyncioTestCase):
         self.assertEqual(ctx["context_type"], "dialog_ctx")
         self.assertEqual(ctx["context_data"], [{"text": history[0]}, {"text": history[1]}])
         self.assertNotIn("hotwords", ctx)
+
+    async def test_connect_timeout_retries_once_and_preserves_audio(self):
+        attempts = 0
+        received_pcm = bytearray()
+
+        async def recognize(request):
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            async for frame in ws:
+                if frame.type == WSMsgType.BINARY:
+                    kind = frame.data[1] >> 4
+                    flags = frame.data[1] & 15
+                    body = gzip.decompress(frame.data[8:])
+                    if kind == 1:
+                        await ws.send_bytes(response(1, ""))
+                    elif kind == 2:
+                        received_pcm.extend(body)
+                        if flags & 2:
+                            await ws.send_bytes(response(-1, "重试成功"))
+                            break
+            return ws
+
+        app = web.Application()
+        app.router.add_get("/api/v3/sauc/bigmodel_async", recognize)
+        server = TestServer(app, host="127.0.0.1")
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+        http = await self.enterAsyncContext(ClientSession())
+        real_connect = http.ws_connect
+
+        async def flaky_connect(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise TimeoutError
+            return await real_connect(*args, **kwargs)
+
+        url = str(server.make_url("/api/v3/sauc/bigmodel_async").with_scheme("ws"))
+        config = normalized({"asr_url": url, "asr_key": TOKEN, "asr_model": "volc.seedasr.sauc.duration"})
+        pcm_payload = b"\x01\x02" * 1600
+
+        async def one_chunk():
+            yield pcm_payload, True
+
+        with patch.object(http, "ws_connect", side_effect=flaky_connect):
+            text = await Transcriber(http, config).stream(one_chunk())
+        self.assertEqual(attempts, 2)
+        self.assertEqual(text, "重试成功")
+        self.assertEqual(bytes(received_pcm), pcm_payload)
