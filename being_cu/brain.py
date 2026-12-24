@@ -22,7 +22,7 @@ SCENE = """scene 可选 playing（有真实可实时操控的画面证据）、d
 包含 confidence(0~1)、evidence(画面依据)、directive(给执行方的具体操作指导)。只在 playing 时附可选的
 game_crop [左,上,右,下]，相对全屏归一化到0~1000。
 directive 必须可执行、具体：
-- 操控软件/网页时：写清操作路径、目标位置（尽量附全屏归一化参考坐标 [x,y]，范围 0~1000）和高效快捷键（macOS 用 cmd、Windows 用 ctrl，如聚焦地址栏、切窗口、搜索、回车确认等）。
+- 操控软件/网页时：写清操作路径、目标位置（尽量附全屏归一化参考坐标 [x,y]，范围 0~1000）和高效快捷键（macOS 用 cmd、Windows 用 ctrl，如聚焦地址栏、切窗口、搜索、回车确认等）。点击开关、复选框或展开按钮后先确认状态，禁止连续重复点击同一开关导致反复开启关闭。
 - 玩游戏（playing）时：执行方只看裁剪后的游戏画布、看不到页面周边文字，必须在 directive 中写清具体玩法、规则和键位（优先提取页面上的键位说明；未写明时给出常见候选键位如方向键/WASD、空格/Z/X/上箭头跳跃等并指导试探），以及当前避障、跳跃、过关策略。
 """
 INTENT = (
@@ -244,6 +244,7 @@ class Run:
         self.images = {}
         self.executed_ids = {}  # Bounded insertion-ordered set for replay protection.
         self.resume_after = -float('inf')
+        self._settle_until = 0.0
         self.last_advice = 0.0
         self.scene.observe(intent, time.monotonic())
         self.version = self.seq = self.steps = 0
@@ -378,10 +379,14 @@ class Run:
         width, period = (GAME_WIDTH, 0.125) if self.scene.mode == "game" else (FULL_WIDTH, 0.33)
         first = True
         while True:
+            if not first and self.scene.mode != "game":
+                wait = self._settle_until - time.monotonic()
+                if wait > 0:
+                    await asyncio.sleep(wait)
             started = time.monotonic()
             revision = self.revision
             frame = await self.device("capture", width, self.scene.crop)
-            if revision != self.revision:
+            if revision != self.revision or (not first and self.scene.mode != "game" and started < self._settle_until):
                 continue
             self.seq += 1
             if first:
@@ -517,6 +522,7 @@ class Run:
         self.samples.clear()
         self.images.clear()
         self.revision = self.cutoff = 0
+        self._settle_until = 0.0
         self.guard.pending = None
         self.monitor = ProgressMonitor()
         frames = asyncio.create_task(self._frames(ws))
@@ -844,6 +850,8 @@ class Run:
         record = self.history[-1]
         record.update(step=self.steps, expected=text(raw, 'expected', 240) or text(raw, 'expected_effect', 240))
         if ok:
+            if self.scene.mode != "game" and act in ("click", "double_click", "right_click"):
+                self._settle_until = time.monotonic() + 0.3
             self.guard.ack(action, record, before, self.scene.mode, self.steps, time.monotonic())
         elif result.get("error") != "overlay_focused":
             self.guard.denied += 1
