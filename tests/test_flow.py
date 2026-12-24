@@ -229,7 +229,7 @@ class Flow(IsolatedAsyncioTestCase):
         self.chat.submit("检查一下")
         await asyncio.wait_for(self.chat.turn, 5)
         self.assertEqual(self.sockets, ["/ws/cua"])
-        self.assertIn(("message", "assistant", "验收完成"), self.messages)
+        self.assertIn(("message", "summary", "验收完成"), self.messages)
         self.assertNotIn(("message", "assistant", "误判"), self.messages)
         self.assertEqual(sum(m == "execute" for m, _ in self.device.events), 1)
         # Intent, zoom and both reviews use the detail profile. Only zoom is cropped.
@@ -279,7 +279,7 @@ class Flow(IsolatedAsyncioTestCase):
         self.chat.handled(request_id)
         await asyncio.wait_for(turn, 5)
         self.assertEqual(self.sockets, ["/ws/cua", "/ws/cua"])
-        self.assertIn(("message", "assistant", "已确认登录"), self.messages)
+        self.assertIn(("message", "summary", "已确认登录"), self.messages)
         self.assertEqual(self.calls[-1]["system"], REVIEW)
         self.assertGreaterEqual(len(self.calls) - sent, 2)
         for call in self.calls[sent:]:

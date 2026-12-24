@@ -36,6 +36,7 @@ class _Surface(QWidget):
         self.setAttribute(Qt.WA_MacAlwaysShowToolWindow)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setStyleSheet(_STYLE)
+        self._palette = ("#162e37", "#1c2234", "#23213a", "#465566")
 
     def _area(self, screen=None):
         return (screen or self.parentWidget().screen()).availableGeometry().adjusted(16, 12, -16, -16)
@@ -43,12 +44,13 @@ class _Surface(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
+        c0, c1, c2, border = self._palette
         gradient = QLinearGradient(0, 0, self.width(), self.height())
-        gradient.setColorAt(0, QColor("#162e37"))
-        gradient.setColorAt(0.55, QColor("#1c2234"))
-        gradient.setColorAt(1, QColor("#23213a"))
+        gradient.setColorAt(0, QColor(c0))
+        gradient.setColorAt(0.55, QColor(c1))
+        gradient.setColorAt(1, QColor(c2))
         painter.setBrush(gradient)
-        painter.setPen(QPen(QColor("#465566"), 1))
+        painter.setPen(QPen(QColor(border), 1.2 if border != "#465566" else 1))
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 17, 17)
 
 
@@ -103,12 +105,17 @@ class Notice(_Surface):
         if not text.strip():
             return
         title, color = "Being", "#93ebdb"
-        if role == "user":
+        self._palette = ("#162e37", "#1c2234", "#23213a", "#465566")
+        if role == "summary":
+            title, color = "任务完成", "#5ef2a8"
+            self._palette = ("#103428", "#152b2c", "#1b2434", "#3fd498")
+        elif role == "user":
             title, color = "你", "#b0caff"
         elif role in ("system", "error"):
             title, color = "提示", "#ffb4a8"
         self.title.setText(title)
         self.title.setStyleSheet(f"font-weight:600; color:{color}")
+        self.update()
         area = self._area()
         width = min(area.width(), 330)
         self.body.fit(text, width - 32, min(236, area.height() - 56))

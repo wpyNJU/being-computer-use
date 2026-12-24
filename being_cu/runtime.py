@@ -165,9 +165,9 @@ class Conversation:
         if not self.turn or self.turn.done() or self.turn is asyncio.current_task():
             self.emit("status", "正在聆听" if self.mic and not self.mic.done() else "就绪", False)
 
-    def _reply(self, reply):
+    def _reply(self, reply, role="assistant"):
         self.history.append({"role": "assistant", "text": reply})
-        self.emit("message", "assistant", reply)
+        self.emit("message", role, reply)
 
     def submit(self, message, spoken=False):
         utterance = message.strip()
@@ -303,7 +303,7 @@ class Conversation:
                 done, _ = await asyncio.wait({work, watchdog}, return_when=asyncio.FIRST_COMPLETED)
                 if watchdog in done:
                     watchdog.result()
-                self._reply(work.result())
+                self._reply(work.result(), role="summary")
                 trace("verified", steps=runner.steps, frames=runner.seq)
             finally:
                 try:
