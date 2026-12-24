@@ -21,7 +21,7 @@ _LEGACY_CUA = "wss://115.190.110.32/cua/ws/cua"
 _BEING_ID = r"([A-Za-z0-9_-]{1,128})"
 _CUA_ROUTE = re.compile(re.escape(CUA_WS_EXAMPLE).replace(re.escape("{being_id}"), _BEING_ID))
 _ASR_ROUTE = re.compile(re.escape(ASR_WS_EXAMPLE).replace(re.escape("{being_id}"), _BEING_ID))
-MODEL_CHOICES = ("qwen4-35b-a3b", "deepseek-v4.1-flash")
+MODEL_CHOICES = ("qwen4-35b-a3b", "deepseek-v4.1-flash", "gpt-6.1-terra")
 PLAN_MODEL_CHOICES = MODEL_CHOICES
 DEFAULTS = {
     "model": "qwen4-35b-a3b", "plan_model": "deepseek-v4.1-flash", "fast_url": "", "fast_key": "", "control_enabled": False,
