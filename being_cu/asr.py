@@ -153,7 +153,13 @@ class Transcriber:
         settings = {
             "user": {"uid": "being-computer-use"},
             "audio": {"format": "pcm", "codec": "raw", "rate": 16000, "bits": 16, "channel": 1},
-            "request": {"model_name": "bigmodel", "result_type": "full", "enable_punc": True},
+            "request": {
+                "model_name": "bigmodel",
+                "result_type": "full",
+                "enable_punc": True,
+                "enable_itn": True,
+                "enable_ddc": True,
+            },
         }
         ws = None
         reader = None

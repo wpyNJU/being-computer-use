@@ -79,7 +79,7 @@ class RecognitionTests(TestCase):
                 _response(frame)
 
     def test_long_utterance_streaming_preserves_original_segment_boundaries(self):
-        chunks = [struct.pack("<320h", *([value] * 320)) for value in [0] * 14 + [1250] * 1020 + [0] * 26]
+        chunks = [struct.pack("<320h", *([value] * 320)) for value in [0] * 18 + [1250] * 1020 + [0] * 40]
         whole, live = Segments(), Segments()
         wavs = [s for block in chunks if (s := whole.push(block))]
         turns, pending = [], bytearray()
@@ -191,7 +191,7 @@ class SaucVoiceTest(IsolatedAsyncioTestCase):
         await asyncio.wait_for(started.wait(), 2)
         options = sd.RawInputStream.call_args.kwargs
         self.assertEqual((options["dtype"], options["channels"]), ("int16", 1))
-        self.assertEqual((options["samplerate"], options["blocksize"]), (48000, 960))
+        self.assertEqual((options["samplerate"], options["blocksize"]), (16000, 320))
         self.callback = options["callback"]
 
     async def stop(self):
@@ -201,9 +201,9 @@ class SaucVoiceTest(IsolatedAsyncioTestCase):
                 await asyncio.wait_for(self.listener, 2)
 
     def feed(self, sample, count):
-        block = struct.pack("<h", sample) * 960
+        block = struct.pack("<h", sample) * 320
         for _ in range(count):
-            self.callback(block, 960, None, None)
+            self.callback(block, 320, None, None)
 
     async def packet(self, turn):
         frame = await asyncio.wait_for(turn.packets.get(), 2)
@@ -234,9 +234,9 @@ class SaucVoiceTest(IsolatedAsyncioTestCase):
             if not pcm:
                 # A speech packet should arrive before the pause that ends this turn.
                 self.assertEqual(head, AUDIO)
-                self.feed(0, 26)
+                self.feed(0, 40)
             pcm.extend(chunk)
-            self.assertLessEqual(len(pcm), (20 + 15 + 26) * 640)
+            self.assertLessEqual(len(pcm), (20 + 15 + 40) * 640)
             if head == LAST_AUDIO:
                 self.assertLessEqual(len(chunk), 6400)
                 break
@@ -302,7 +302,7 @@ class SaucVoiceTest(IsolatedAsyncioTestCase):
         await turn.ws.send_bytes(response(1, "不要执行"))
         await asyncio.wait_for(turn.ws.close(message=TOKEN.encode()), 2)
         self.feed(-1600, 30)  # Several more packets of this same utterance.
-        self.feed(0, 26)
+        self.feed(0, 40)
         await self.expect_next_command()
         self.assertTrue(self.notices())
 
@@ -345,14 +345,14 @@ class SaucVoiceTest(IsolatedAsyncioTestCase):
     async def test_temporary_handshake_failure_discards_even_the_unsent_first_packet(self):
         self.reject_next = 503
         self.feed(-1600, 15)
-        self.feed(0, 26)
+        self.feed(0, 40)
         await self.expect_next_command()
         self.assertTrue(self.notices())
 
     async def test_unauthorized_handshake_stops_immediately(self):
         self.reject_next = 401
         self.feed(-1600, 15)
-        self.feed(0, 26)
+        self.feed(0, 40)
         with self.assertRaises(UserError) as caught:
             await asyncio.wait_for(self.listener, 2)
         self.assertIn("401", str(caught.exception))

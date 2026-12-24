@@ -370,7 +370,7 @@ class LocalTests(IsolatedAsyncioTestCase):
     def test_voice_segmentation(self):
         detector = Segments()
         parts = [
-            detector.push(struct.pack("<320h", *([v] * 320))) for v in [0] * 20 + [1000] * 15 + [0] * 30
+            detector.push(struct.pack("<320h", *([v] * 320))) for v in [0] * 20 + [1000] * 15 + [0] * 40
         ]
         self.assertEqual(len([p for p in parts if p]), 1)
         self.assertEqual(len(to_wav(bytes(88200), 44100)), 32044)

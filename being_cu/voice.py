@@ -17,15 +17,28 @@ MAX_CONSECUTIVE_FAILURES = 3
 
 
 def to_pcm16k(pcm, rate):
-    # Average each source interval for common 44.1/48 kHz input devices.
+    # Linear interpolation resampling when the input device cannot open natively at 16 kHz.
     if rate != 16000:
         samples = memoryview(pcm).cast("h")
-        output = bytearray(2 * (len(samples) * 16000 // rate))
-        start = 0
-        for i in range(len(output) // 2):
-            end = (i + 1) * rate // 16000
-            struct.pack_into("<h", output, 2 * i, sum(samples[start:end]) // (end - start))
-            start = end
+        n_in = len(samples)
+        n_out = n_in * 16000 // rate
+        if n_out <= 0 or n_in == 0:
+            return b""
+        output = bytearray(2 * n_out)
+        ratio = rate / 16000.0
+        last = n_in - 1
+        for i in range(n_out):
+            pos = i * ratio
+            idx = int(pos)
+            frac = pos - idx
+            s0 = samples[idx] if idx < n_in else samples[last]
+            s1 = samples[idx + 1] if idx + 1 < n_in else s0
+            val = int(round(s0 + (s1 - s0) * frac))
+            if val > 32767:
+                val = 32767
+            elif val < -32768:
+                val = -32768
+            struct.pack_into("<h", output, 2 * i, val)
         return bytes(output)
     return pcm
 
@@ -43,7 +56,7 @@ class Segments:
     """20 ms blocks with pre-roll, adaptive noise estimate and a bounded tail."""
 
     def __init__(self):
-        self.pre = deque(maxlen=12)
+        self.pre = deque(maxlen=16)
         self.parts = []
         self.noise = 65
         self.loud = self.silent = 0
@@ -59,10 +72,11 @@ class Segments:
         samples = memoryview(chunk).cast("h")
         rms = math.sqrt(sum(x * x for x in samples) / max(1, len(samples)))
         self.level = min(1.0, rms / 3600)
-        speech = rms > max(160, self.noise * 2.7)
+        start_speech = rms > max(160, self.noise * 2.5)
+        keep_speech = rms > max(110, self.noise * 1.7)
         if not self.blocks:
             self.pre.append(chunk)
-            if not speech:
+            if not start_speech:
                 self.noise = min(480, 0.97 * self.noise + 0.03 * rms)
                 self.loud = 0
                 return
@@ -75,14 +89,21 @@ class Segments:
             return
         self.parts.append(chunk)
         self.blocks += 1
-        self.silent = 0 if speech else self.silent + 1
-        self.loud += int(speech)
-        if self.silent >= 23 or self.blocks >= 1000:
-            out = (b"".join(self.parts), True) if self.loud >= 7 else None
+        self.silent = 0 if keep_speech else self.silent + 1
+        self.loud += int(keep_speech)
+        if self.silent >= 35 or self.blocks >= 1000:
+            if self.loud >= 5:
+                if streaming and len(self.parts) > 10:
+                    out = b"".join(self.parts[:10])
+                    del self.parts[:10]
+                    return out, False
+                out = (b"".join(self.parts), True)
+            else:
+                out = None
             self.blocks = self.loud = self.silent = 0
             self.parts.clear()
             return out
-        if streaming and self.loud >= 7 and len(self.parts) >= 10:
+        if streaming and self.loud >= 5 and len(self.parts) >= 10:
             out = b"".join(self.parts[:10])
             del self.parts[:10]
             return out, False
@@ -109,13 +130,21 @@ async def listen(asr, emit, submit, *, trace_dir=None):
         loop.call_soon_threadsafe(enqueue, bytes(data))
 
     try:
-        rate = int(sd.query_devices(kind="input")["default_samplerate"])
-        if rate < 16000:
+        # Prefer native 16 kHz capture so CoreAudio/WASAPI handles resampling cleanly.
+        try:
             rate = 16000
-        stream = sd.RawInputStream(
-            dtype="int16", samplerate=rate, channels=1, blocksize=rate // 50, callback=callback
-        )
-        stream.start()
+            stream = sd.RawInputStream(
+                dtype="int16", samplerate=rate, channels=1, blocksize=rate // 50, callback=callback
+            )
+            stream.start()
+        except Exception:
+            rate = int(sd.query_devices(kind="input")["default_samplerate"])
+            if rate < 16000:
+                rate = 16000
+            stream = sd.RawInputStream(
+                dtype="int16", samplerate=rate, channels=1, blocksize=rate // 50, callback=callback
+            )
+            stream.start()
     except Exception:
         raise UserError("无法打开麦克风，请检查默认输入设备和麦克风权限。") from None
 
