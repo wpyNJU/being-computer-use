@@ -129,6 +129,35 @@ class Effects(IsolatedAsyncioTestCase):
         self.assertTrue((await self.fire(dict(action='key_up', keys='all')))['executed'])
         self.assertIsNone(r.guard.limit(time.monotonic(), False))
 
+    async def test_multi_action_chunk_executes_in_order_and_stops_on_failure(self):
+        r = self.run_task
+        r.scene.mode = 'game'
+        r.seq += 1
+        r.samples[r.seq] = time.monotonic()
+        r.images[r.seq] = b'frame1'
+        actions = [
+            dict(action='key_hold', keys='w', duration_ms=600),
+            dict(action='key_hold', keys='d', duration_ms=200),
+            dict(action='key_hold', keys='a', duration_ms=150),
+        ]
+        await r._action(self.ws, dict(type='action', action=actions[0], actions=actions, frame_seq=r.seq, action_id='b1'), [])
+        ack = self.ws.send_json.await_args.args[0]
+        self.assertEqual(r.steps, 3)
+        self.assertTrue(ack['ok'])
+        self.assertEqual(ack['executed_count'], 3)
+        self.assertEqual(len(ack['results']), 3)
+
+        # Mid-batch rejection stops early and reports executed_count.
+        self.device.side_effect = [{'ok': True}, {'ok': False, 'error': 'target_not_focused'}]
+        r.seq += 1
+        r.samples[r.seq] = time.monotonic()
+        r.images[r.seq] = b'frame2'
+        await r._action(self.ws, dict(type='action', action=actions[0], actions=actions, frame_seq=r.seq, action_id='b2'), [])
+        ack2 = self.ws.send_json.await_args.args[0]
+        self.assertFalse(ack2['ok'])
+        self.assertEqual(ack2['executed_count'], 2)
+        self.assertEqual(len(ack2['results']), 2)
+
     def test_mode_noise_rapid_transition_and_crop(self):
         scene = Scene()
         def see(phase, t, **fields):

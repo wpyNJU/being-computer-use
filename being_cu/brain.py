@@ -64,6 +64,16 @@ GAME_GUIDANCE = (
     "若未明确键位，先快速试探方向键或 WASD 移动、空格/上箭头/Z/X 跳跃或动作，并根据画面变化锁定有效键位；"
     "提前预判障碍、坑洞、敌人和弯道，持续推进直至达成目标。"
 )
+OFFICE_EXTRA_RULES = (
+    "严格参考 recent 中每步的 feedback.effect：若上一步点击返回 unchanged，说明未点中或无效，"
+    "严禁重复点击同一坐标，应微调坐标、改用快捷键或 zoom；点击开关、复选框或展开按钮后先确认状态，"
+    "禁止连续重复点击同一开关导致反复开启关闭。"
+)
+GAME_EXTRA_RULES = (
+    "当前处于游戏模式且存在约 400ms 视觉延迟：看到前方弯道、障碍、坑洞或敌人必须提前约半秒转向或起跳，不要等贴脸再操作。"
+    "尽量少发 wait；竞速/驾驶类在按住前进键（如 w）的同时，高频使用短时长 key_hold（如 a/d 150~300ms）微调居中。"
+    "善用最多 3 步连贯动作规划未来 400~500ms 的操作节拍；严禁以需要实时操作或建议人工游玩为由返回 need_human。"
+)
 _REJECTIONS = frozenset(
     "invalid_number out_of_range invalid_key_chord invalid_key unsupported_key invalid_crop empty_crop "
     "protected_system_menu overlay_blocked cancelled overlay_focused target_not_focused keyboard_not_prepared "
@@ -415,9 +425,12 @@ class Run:
                         goal=goal,
                         task=goal,
                         guidance=self._start_guidance(),
+                        extra_rules=GAME_EXTRA_RULES if self.scene.mode == "game" else OFFICE_EXTRA_RULES,
                         os=SYSTEM,
                         model=self.wire.model,
+                        fast_model=self.wire.model,
                         mode=self.scene.mode,
+                        max_actions=3 if self.scene.mode == "game" else 1,
                         screen_width=frame[1],
                         screen_height=frame[2],
                     )
@@ -789,6 +802,15 @@ class Run:
             trace('action_skipped', step=self.steps, effect='stale_guidance', **info)
             self.guard.stale += 1
             return
+        raw_actions = event.get("actions")
+        batch = [a for a in raw_actions if isinstance(a, dict)] if isinstance(raw_actions, list) else []
+        if len(batch) > 1:
+            return await self._execute_batch(ws, event, batch, ack, frame_seq, tracked, aid)
+        if len(batch) == 1:
+            raw = batch[0]
+            act = text(raw, "action") or text(raw, "type")
+            info["action"] = _known(act, ACTIVITIES)
+            ack["action"] = act
         if act == "fail":
             trace("stream_terminal", version=self.version, step=self.steps, outcome="fail")
             raise UserError(text(raw, "reason") or text(raw, "summary") or "未能完成操作。")
@@ -908,3 +930,134 @@ class Run:
                 self.monitor._request(dict(reason='target_not_focused', count=self.focus_misses), self.steps, self.seq)
         elif ok and not observed and act != "key_up":
             self.focus_misses = 0
+
+    async def _execute_batch(self, ws, event, batch, ack, frame_seq, tracked, aid):
+        before = self.images.get(frame_seq)
+        results = []
+        last_result = {}
+        last_effect = "unverified"
+        any_executed = False
+        all_ok = True
+        terminal = None
+        for idx, raw in enumerate(batch):
+            act = text(raw, "action") or text(raw, "type")
+            if act == "fail":
+                trace("stream_terminal", version=self.version, step=self.steps, outcome="fail")
+                raise UserError(text(raw, "reason") or text(raw, "summary") or "未能完成操作。")
+            if act == "need_human":
+                reason = text(raw, "summary") or text(raw, "reason") or text(raw, "reply")
+                if _is_defeatist_handover(reason):
+                    await self._interrupt(ws, self.directive or "不要放弃，继续实时操控并尝试移动、跳跃或不同操作组合。")
+                    break
+                terminal = (act, reason)
+                break
+            if act == "done":
+                terminal = (act, text(raw, "summary") or text(raw, "reason") or text(raw, "reply"))
+                break
+            info = dict(action=_known(act, ACTIVITIES), version=self.version, **self._frame_info(event))
+            self.steps += 1
+            action = {"action": act}
+            try:
+                action = map_action(raw, self.scene.crop)
+                numeric = _numbers(action, ("x", "y", "x2", "y2", "w", "h", "delta_x", "delta_y", "duration_ms"))
+                trace("action_sent", step=self.steps, **info, **numeric)
+                if act in ACTIVITIES:
+                    self.emit("activity", ACTIVITIES[act])
+                if act == "zoom":
+                    rect = zoom_rect(action)
+                    frame = await self.device("capture", DETAIL_WIDTH, rect)
+                    try:
+                        detail = await self.wire.plan("zoom", ZOOM, dict(goal=self.goal, region=rect), frame[0])
+                        hint = text(detail, "detail", 500)
+                    except UserError:
+                        hint = ""
+                    await self._interrupt(ws, self.directive + '\n局部观察，仅供参考，仍按原图定位：' + (hint or '未取得细节，请勿猜点'))
+                    result = dict(ok=bool(hint))
+                else:
+                    result = await self.device("execute", action)
+            except ValueError:
+                result = dict(ok=False, error="invalid_action")
+            observed = act in ("wait", "zoom")
+            ok = bool(result.get("ok"))
+            effect = "observed" if observed and ok else "unverified" if ok else "rejected"
+            last_result, last_effect = result, effect
+            any_executed = any_executed or (ok and not observed)
+            all_ok = all_ok and ok
+            held, remaining = result.get("held_keys"), result.get("remaining_ms")
+            durations = remaining.values() if isinstance(remaining, dict) else ()
+            if not ok:
+                info["rejection"] = _known(result.get("error"), _REJECTIONS)
+            elif self.scene.mode == "game" and act in ("key_down", "key_hold", "key_up", "wait"):
+                for field in ("pressed", "released", "held_keys"):
+                    controls = result.get(field)
+                    if isinstance(controls, (list, tuple)):
+                        names = [k for k in controls if type(k) is str and k in _GAME_CONTROLS]
+                        if names:
+                            info["game_" + field] = ".".join(names)
+            record = _numbers(action, ("x", "y", "x2", "y2", "delta_x", "delta_y", "duration_ms"))
+            if "keys" in action:
+                record["keys"] = action["keys"]
+            self.history.append(
+                dict(
+                    record,
+                    action=act,
+                    effect=effect,
+                    held_keys=result.get("held_keys", []),
+                    error=result.get("error", ""),
+                )
+            )
+            record = self.history[-1]
+            record.update(step=self.steps, expected=text(raw, 'expected', 240) or text(raw, 'expected_effect', 240))
+            if ok:
+                self.guard.ack(action, record, before, self.scene.mode, self.steps, time.monotonic())
+            elif result.get("error") != "overlay_focused":
+                self.guard.denied += 1
+            self.monitor.observe(action, result, record, before=before, mode=self.scene.mode, step=self.steps,
+                                 seq=info.get('frame_seq', self.seq))
+            results.append(
+                dict(
+                    ok=ok,
+                    executed=ok and not observed,
+                    effect=effect,
+                    held_keys=result.get("held_keys", []),
+                    remaining_ms=result.get("remaining_ms", {}),
+                    error=result.get("error", ""),
+                )
+            )
+            trace(
+                "action_ack",
+                step=self.steps,
+                ok=ok,
+                effect=effect,
+                **info,
+                **_numbers(result, ("px", "py")),
+                held_count=len(held) if isinstance(held, (list, tuple)) else 0,
+                remaining_ms=max((n for n in durations if type(n) is int and 0 <= n <= 3000), default=0),
+            )
+            if not ok:
+                if result.get("error") == "target_not_focused":
+                    self.focus_misses += 1
+                    if self.focus_misses >= 3:
+                        self.monitor._request(dict(reason="target_not_focused", count=self.focus_misses), self.steps, self.seq)
+                break
+            if not observed and act != "key_up":
+                self.focus_misses = 0
+            if idx + 1 < len(batch) and self.stream_started is not None:
+                await asyncio.sleep(0.12)
+        if tracked and any_executed:
+            self.executed_ids[aid] = None
+            if len(self.executed_ids) > 2048:
+                self.executed_ids.pop(next(iter(self.executed_ids)))
+        if results:
+            await ws.send_json(
+                {
+                    **last_result,
+                    **ack,
+                    "ok": all_ok,
+                    "executed": any_executed,
+                    "effect": last_effect,
+                    "executed_count": len(results),
+                    "results": results,
+                }
+            )
+        return terminal
