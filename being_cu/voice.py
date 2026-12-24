@@ -11,6 +11,7 @@ from collections import deque
 from .asr import ASRError
 from .config import UserError
 from .diagnostics import record_asr_error
+from .vad import create_vad
 
 
 MAX_CONSECUTIVE_FAILURES = 3
@@ -55,13 +56,15 @@ def to_wav(pcm, rate):
 class Segments:
     """20 ms blocks with pre-roll, adaptive noise estimate and a bounded tail."""
 
-    def __init__(self):
+    def __init__(self, *, vad=None, rate=16000):
         self.pre = deque(maxlen=16)
         self.parts = []
         self.noise = 65
         self.loud = self.silent = 0
         self.blocks = 0
         self.level = 0.0
+        self.vad = vad
+        self.rate = rate
 
     def push(self, chunk):
         packet = self.feed(chunk, streaming=False)
@@ -72,8 +75,13 @@ class Segments:
         samples = memoryview(chunk).cast("h")
         rms = math.sqrt(sum(x * x for x in samples) / max(1, len(samples)))
         self.level = min(1.0, rms / 3600)
-        start_speech = rms > max(160, self.noise * 2.5)
-        keep_speech = rms > max(110, self.noise * 1.7)
+        if self.vad is not None:
+            prob = self.vad.probability(to_pcm16k(chunk, self.rate))
+            start_speech = prob >= 0.5 and rms > 40
+            keep_speech = prob >= 0.32 and rms > 30
+        else:
+            start_speech = rms > max(160, self.noise * 2.5)
+            keep_speech = rms > max(110, self.noise * 1.7)
         if not self.blocks:
             self.pre.append(chunk)
             if not start_speech:
@@ -102,6 +110,8 @@ class Segments:
                 out = None
             self.blocks = self.loud = self.silent = 0
             self.parts.clear()
+            if self.vad is not None:
+                self.vad.reset()
             return out
         if streaming and self.loud >= 5 and len(self.parts) >= 10:
             out = b"".join(self.parts[:10])
@@ -109,7 +119,7 @@ class Segments:
             return out, False
 
 
-async def listen(asr, emit, submit, *, trace_dir=None):
+async def listen(asr, emit, submit, *, trace_dir=None, vad="auto"):
     import sounddevice as sd
 
     asr.check()
@@ -187,8 +197,10 @@ async def listen(asr, emit, submit, *, trace_dir=None):
             if text:
                 submit(text, True)
 
+    active_vad = create_vad() if vad == "auto" else vad
+
     async def capture():
-        detector = Segments()
+        detector = Segments(vad=active_vad, rate=rate)
         i = 0
         while True:
             if overload or turns.full():

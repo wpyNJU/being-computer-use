@@ -8,7 +8,8 @@ hidden = [f"pynput.{component}._{platform_id}" for component in ("mouse", "keybo
 hidden += [f"pynput._util.{platform_id}", "keyring.backends.macOS" if mac else "keyring.backends.Windows",
            "mss." + ("darwin" if mac else "windows")]
 hidden += collect_submodules("jaraco") + collect_submodules("being_cu.shells") + ["being_cu.ipc"]
-a = Analysis(["launcher.py"], hiddenimports=hidden, datas=copy_metadata("keyring"),
+datas = copy_metadata("keyring") + [("being_cu/assets/silero_vad.onnx", "being_cu/assets")]
+a = Analysis(["launcher.py"], hiddenimports=hidden, datas=datas,
              excludes=["PySide6.QtWebEngineCore", "PySide6.QtQml", "PySide6.QtQuick"])
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="Being",

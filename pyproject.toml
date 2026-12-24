@@ -16,6 +16,8 @@ dependencies = [
   "pyperclip>=1.9,<2",
   "sounddevice>=0.5,<1",
   "keyring>=25,<27",
+  "numpy>=1.26,<3",
+  "onnxruntime>=1.19,<2",
 ]
 
 [project.gui-scripts]

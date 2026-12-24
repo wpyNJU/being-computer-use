@@ -79,7 +79,7 @@ py -3.12 -m venv .venv
 
 [asr.py](being_cu/asr.py) 按地址选择协议，不自动切换服务。麦克风音频只发给配置的转写服务。转写文字交给 Qwen4。
 
-- **WSS** 使用[豆包流式语音识别 SAUC](https://docs.volcengine.com/docs/doubao-voice/large-model-streaming-automatic-speech-recognition-api-1?lang=zh) 的二进制协议。每段语音单独建连，发送 16 kHz 单声道 PCM16，每包最多 200 毫秒。只提交最终包的 `result.text`。空结果不触发任务。临时断连、超时或服务繁忙会丢弃整句并提示重说，不重传录音。连续 3 句临时失败或遇到鉴权、参数错误时停止监听。持续静音时不建连，语音片段包含短暂的前后缓冲。
+- **WSS** 使用[豆包流式语音识别 SAUC](https://docs.volcengine.com/docs/doubao-voice/large-model-streaming-automatic-speech-recognition-api-1?lang=zh) 的二进制协议，本地采用 **Silero VAD v5 (ONNX)** 过滤键盘/环境噪音并按双门限切句，开启标点、ITN（数字/英文标准化）与 DDC（语义顺滑）。每段语音单独建连，优先原生 16 kHz 单声道 PCM16 采音，每包最多 200 毫秒。只提交最终包的 `result.text`。空结果不触发任务。临时断连、超时或服务繁忙会丢弃整句并提示重说，不重传录音。连续 3 句临时失败或遇到鉴权、参数错误时停止监听。持续静音时不建连，语音片段包含短暂的前后缓冲。
 - **HTTPS** 使用 multipart 字段 `file`（16 kHz 单声道 PCM16 WAV）和 `model`。预期返回 `{"text":"转写结果"}`。
 
 客户端不建立语音对话或语音合成会话。旧版 Loom 的 `/v1/realtime/...` 和豆包 `/api/v3/duplex/...` 地址会被拒绝。请使用独立的语音识别凭据，勿将原来的 Being Token 填入第三方服务。

@@ -185,7 +185,7 @@ class SaucVoiceTest(IsolatedAsyncioTestCase):
         self.enterContext(patch.dict(sys.modules, sounddevice=sd))
         self.emitted = Mock()
         self.listener = asyncio.create_task(listen(
-            Transcriber(http, config), self.emitted, lambda *args: self.submissions.put_nowait(args)
+            Transcriber(http, config), self.emitted, lambda *args: self.submissions.put_nowait(args), vad=None
         ))
         self.addAsyncCleanup(self.stop)
         await asyncio.wait_for(started.wait(), 2)
