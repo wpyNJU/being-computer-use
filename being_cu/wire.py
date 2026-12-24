@@ -103,8 +103,17 @@ class GatewayError(UserError):
     def __init__(self, event, *, planning=False, elapsed=None):
         self.code, self.code_source, self.status, self.status_source = _error_details(event, planning)
         code, status = self.code, self.status
-        self.transient = code in {"EXECUTION_TIMEOUT", "BUSY"} or (
-            code == "UPSTREAM_HTTP_ERROR" and type(status) is int and status in (429, 502, 503, 504)
+        self.transient = code in {
+            "EXECUTION_TIMEOUT",
+            "PLANNING_TIMEOUT",
+            "EXECUTION_FAILED",
+            "PLANNING_FAILED",
+            "BUSY",
+            "MODEL_TRUNCATED",
+            "INVALID_MODEL_OUTPUT",
+            "FRAME_EXPIRED",
+        } or (
+            code == "UPSTREAM_HTTP_ERROR" and type(status) is int and status in (408, 429, 500, 502, 503, 504)
         )
         reason = _REASONS[code]
         if code == "UPSTREAM_HTTP_ERROR" and type(status) is int and 100 <= status <= 599:

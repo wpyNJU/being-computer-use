@@ -196,7 +196,17 @@ async def resolve(wire, device, history, source, utterance, enabled):
         os=SYSTEM, conversation=list(history)[-10:], source=source, user=utterance, screen_enabled=enabled
     )
     frame = (await device("capture", DETAIL_WIDTH))[0] if enabled else None
-    return await wire.plan("intent", INTENT, context, frame)
+    for attempt in range(2):
+        try:
+            return await wire.plan("intent", INTENT, context, frame)
+        except GatewayError as exc:
+            if attempt >= 1 or not exc.transient:
+                raise
+            await asyncio.sleep(0.5)
+        except UserError as exc:
+            if attempt >= 1 or "超时" not in str(exc):
+                raise
+            await asyncio.sleep(0.5)
 
 
 async def cancel_all(*tasks):
@@ -245,21 +255,31 @@ class Run:
 
     async def execute(self):
         replans = 0
-        retried = False
+        consecutive_retries = 0
+        max_retries = 3
         async with AsyncExitStack() as resumed_links:
             while True:
+                steps_before = self.steps
                 try:
                     outcome, claim = await self.stream()
                     trace("stream_terminal", version=self.version, step=self.steps, outcome=outcome)
-                except GatewayError as exc:
-                    # Only retry a transient rejection before any action was attempted.
-                    if self.steps or retried or not exc.transient or not self.reconnect:
+                    consecutive_retries = 0
+                except UserError as exc:
+                    retryable = (
+                        isinstance(exc, GatewayError) and exc.transient
+                    ) or (not isinstance(exc, GatewayError) and "网关已断开" in str(exc))
+                    if self.steps > steps_before:
+                        consecutive_retries = 0
+                    if not retryable or consecutive_retries >= max_retries or not self.reconnect:
                         raise
-                    retried = True
-                    trace("retry", stage="execution", version=self.version, step=self.steps, code=exc.code)
-                    self.emit("activity", "执行服务暂不可用，重新连接")
+                    consecutive_retries += 1
+                    delay = min(2.0, 0.5 * (2 ** (consecutive_retries - 1)))
+                    code = exc.code if isinstance(exc, GatewayError) else "DISCONNECTED"
+                    trace("retry", stage="execution", version=self.version, step=self.steps,
+                          code=code, attempt=consecutive_retries)
+                    self.emit("activity", f"网关波动，正在重连重试 ({consecutive_retries}/{max_retries})")
                     await self._disconnect(resumed_links)
-                    await asyncio.sleep(0.4)
+                    await asyncio.sleep(delay)
                     self.wire = await resumed_links.enter_async_context(self.reconnect())
                     continue
                 if outcome == 'editing':
@@ -273,7 +293,25 @@ class Run:
                 self.emit("activity", "核对操作结果")
                 await asyncio.sleep(0.22)
                 frame = await self.device("capture", DETAIL_WIDTH)
-                result = await self.wire.plan("review", REVIEW, {**self.context(), "claim": claim}, frame[0])
+                for review_attempt in range(3):
+                    try:
+                        result = await self.wire.plan("review", REVIEW, {**self.context(), "claim": claim}, frame[0])
+                        break
+                    except UserError as exc:
+                        retryable = (
+                            isinstance(exc, GatewayError) and exc.transient
+                        ) or "超时" in str(exc) or "网关已断开" in str(exc)
+                        if review_attempt >= 2 or not retryable:
+                            raise
+                        trace("retry", stage="review_plan", version=self.version, step=self.steps,
+                              attempt=review_attempt + 1)
+                        self.emit("activity", f"验收请求重试 ({review_attempt + 1}/2)")
+                        if "网关已断开" in str(exc) and self.reconnect:
+                            await self._disconnect(resumed_links)
+                            await asyncio.sleep(0.5)
+                            self.wire = await resumed_links.enter_async_context(self.reconnect())
+                        else:
+                            await asyncio.sleep(0.5 * (review_attempt + 1))
                 decision, evidence = result.get("decision"), text(result, "evidence")
                 trace("review_decision", version=self.version, step=self.steps, evidence=bool(evidence),
                       decision=_known(decision, ("done", "replan", "need_human")))
@@ -505,7 +543,7 @@ class Run:
                         failures = 0
                     except UserError:
                         failures += 1
-                        if failures >= 2:
+                        if failures >= 3:
                             raise
                         trace("retry", stage="planning", version=self.version, step=self.steps)
                         self.emit("message", "system", "规划暂时不可用，正在重试。")

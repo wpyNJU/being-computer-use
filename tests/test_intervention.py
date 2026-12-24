@@ -148,15 +148,15 @@ class Intervention(IsolatedAsyncioTestCase):
         self.old.ws.close.assert_awaited_once()
         self.assertNotIn("execute", [c.args[0] for c in self.device.await_args_list])
 
-    async def test_no_retry_when_action_was_attempted_or_fault_is_permanent(self):
-        self.old.receive = AsyncMock(return_value={"type": "error", "code": "INVALID_ACTION", "frame_seq": 8})
-        with self.assertRaisesRegex(GatewayError, "第 8 帧.*不支持的动作"):
-            await self.runner.execute()
-        self.runner.steps = 1
-        self.old.receive = AsyncMock(return_value={"type": "error", "code": "EXECUTION_TIMEOUT"})
-        with self.assertRaisesRegex(GatewayError, "超时"):
+    async def test_no_retry_on_permanent_fault_and_retries_mid_task_transient(self):
+        self.old.receive = AsyncMock(return_value={"type": "error", "code": "UNAUTHORIZED"})
+        with self.assertRaisesRegex(GatewayError, "拒绝了凭证"):
             await self.runner.execute()
         self.new.ws.send_bytes.assert_not_awaited()
+        self.runner.steps = 3
+        self.old.receive = AsyncMock(return_value={"type": "error", "code": "EXECUTION_TIMEOUT"})
+        self.assertEqual(await asyncio.wait_for(self.runner.execute(), 2), "核验通过")
+        self.assertEqual(self.runner.version, 3)
 
     async def test_legacy_errors_and_plan_errors_do_not_expose_raw_payload(self):
         for event, expected in (
