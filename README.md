@@ -35,15 +35,13 @@ py -3.12 -m venv .venv
 | --- | --- |
 | Being 链接 | 粘贴 Portal Desktop 使用的完整 Being 链接（含 `token`）。一个链接即可统一配置执行、规划和语音转写；留空保存会保留当前配置 |
 | 自定义接口 | 点击「自定义接口」可分别填写自定义的执行与规划网关（如 `wss://your-host.example/ws/cua` 或本机 `ws://127.0.0.1:8790/ws/cua`）、转写地址（WSS 或 HTTPS）、对应密钥与模型 |
-| 模型 ID | 可在设置面板直接修改，默认 `qwen4-35b-a3b`，实际使用的模型由网关决定 |
+| 模型 ID | 可在设置面板直接下拉选择 `qwen4-35b-a3b`（默认）或 `deepseek-v4.1-flash`，也支持手动输入其他模型 ID |
 | 慢脑思考 | 可选 `关闭`（默认）或 `低 (low)`；开启后规划请求会启用低档思考 |
 | 画面分辨率 | 可选 `低 (768p)`、`中 (960p)`（默认）、`高 (1280p)`，按档位控制推流与规划的编码宽度上限及 JPEG 质量 |
 | 转写资源 ID 或模型 | WSS 默认使用 `volc.seedasr.sauc.duration`，HTTPS 默认模型是 `whisper-1`（使用 Being 链接时由服务端接管，无需手动填写） |
 | 允许桌面控制 | 打开后，每次输入都可能发送主屏截图，包括普通提问。执行期间可发送连续画面并操作鼠标和键盘 |
 
 客户端在本地从 Being 链接路径提取 Being ID、从查询参数 `token` 提取凭据，分别通过 `Authorization: Bearer` 连接执行与规划代理 `wss://101.132.86.87/skydive/{being_id}/cua/ws/cua` 和语音转写代理 `wss://101.132.86.87/voice/{being_id}/api/v3/sauc/bigmodel_async`。客户端不会访问粘贴的原链接，也不会保存原链接或中继密钥。
-
-桌面端在系统凭证库保存密钥，其他设置放在 Qt 的用户配置目录。默认代理可通过配套环境变量 `BEING_ID` 和 `BEING_TOKEN` 配置；自定义服务可通过 `BEING_FAST_URL` 和 `BEING_FAST_KEY`、`BEING_ASR_URL` 和 `BEING_ASR_KEY`、`BEING_MODEL`、`BEING_ASR_MODEL`、`BEING_THINKING`、`BEING_RESOLUTION` 配置。为避免向其他地址转发密钥，环境密钥仅与对应的环境地址一起使用。
 
 ## 操作与停止
 
