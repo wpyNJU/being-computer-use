@@ -213,7 +213,7 @@ class Flow(IsolatedAsyncioTestCase):
         self.assertLess(events.index("interrupt_sent"), next(i for i, r in enumerate(rows)
                                                             if r.get("action") == "scroll"))
         self.assertEqual(rows[-1]["outcome"], "completed")
-        self.assertNotIn(hint, data)
+        self.assertIn(hint, data)
 
     async def test_task_reject_retry_verified_on_one_socket(self):
         self.actions = [

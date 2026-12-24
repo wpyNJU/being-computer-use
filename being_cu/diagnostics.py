@@ -26,6 +26,7 @@ _ENUMS = {
     "event_type", "mode_from", "mode_to", "error_type", "error_source", "code_source", "status_source",
     "game_pressed", "game_released", "game_held_keys", "trigger", "build",
 }
+_TEXT_FIELDS = {"directive", "reply", "guidance", "hint"}
 _PRIVATE = {
     "input", "text", "image", "images", "audio", "goal", "prompt", "data", "password",
     "token", "url", "message", "keys", "key", "reason", "headers", "body", "clipboard",
@@ -53,6 +54,8 @@ def _meta(values):
             yield key, value
         elif key in _ENUMS and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", value):
             yield key, value
+        elif key in _TEXT_FIELDS and value.strip():
+            yield key, " ".join(value.split())[:400]
 
 
 class _Writer:
