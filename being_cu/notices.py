@@ -50,7 +50,7 @@ class _Surface(QWidget):
         gradient.setColorAt(0.55, QColor(c1))
         gradient.setColorAt(1, QColor(c2))
         painter.setBrush(gradient)
-        painter.setPen(QPen(QColor(border), 1.2 if border != "#465566" else 1))
+        painter.setPen(QPen(QColor(border), 1.6 if border != "#465566" else 1))
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 17, 17)
 
 
@@ -107,8 +107,8 @@ class Notice(_Surface):
         title, color = "Being", "#93ebdb"
         self._palette = ("#162e37", "#1c2234", "#23213a", "#465566")
         if role == "summary":
-            title, color = "任务完成", "#5ef2a8"
-            self._palette = ("#103428", "#152b2c", "#1b2434", "#3fd498")
+            title, color = "✓ 任务完成", "#ffd166"
+            self._palette = ("#3d2c12", "#2e2316", "#241d1c", "#f5b841")
         elif role == "user":
             title, color = "你", "#b0caff"
         elif role in ("system", "error"):
