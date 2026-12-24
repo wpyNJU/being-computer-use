@@ -23,7 +23,7 @@ SCENE = """scene 可选 playing（有真实可实时操控的画面证据）、d
 game_crop [左,上,右,下]，相对全屏归一化到0~1000。
 directive 必须可执行、具体：
 - 操控软件/网页时：写清操作路径、目标位置（尽量附全屏归一化参考坐标 [x,y]，范围 0~1000）和高效快捷键（macOS 用 cmd、Windows 用 ctrl，如聚焦地址栏、切窗口、搜索、回车确认等）。点击开关、复选框或展开按钮后先确认状态，禁止连续重复点击同一开关导致反复开启关闭。
-- 玩游戏（playing）时：执行方只看裁剪后的游戏画布、看不到页面周边文字，必须在 directive 中写清具体玩法、规则和键位（优先提取页面上的键位说明；未写明时给出常见候选键位如方向键/WASD、空格/Z/X/上箭头跳跃等并指导试探），以及当前避障、跳跃、过关策略。
+- 玩游戏（playing）时：执行方只看裁剪后的游戏画布、看不到页面周边文字。一旦判定 playing，必须在 directive 中重写一份完整的游戏操控指南（不得沿用切游戏前的点菜单指令），写清：①当前局内目标；②具体玩法规则与精确键位（优先提取页面周边的键位说明；未写明时给出候选键位如方向键/WASD、空格/Z/X/上箭头跳跃等并指导试探）；③实时操作节奏（长按/连按/组合键）与当前避障、跳跃、过关或得分策略。
 """
 INTENT = (
     BASE
@@ -58,6 +58,12 @@ ACTIVITIES = {
     "key_down": "按下按键", "key_up": "松开按键", "key_hold": "长按按键",
     "wait": "等待画面变化", "zoom": "放大查看",
 }
+GAME_GUIDANCE = (
+    "【游戏模式实时操控指引】当前画面为裁剪后的游戏区域，请专注于游戏内实时操控与过关目标："
+    "优先使用 key_hold / key_down / key_up 进行连续移动、加速、转向或跳跃（动作/横版/赛车类勿只点鼠标）；"
+    "若未明确键位，先快速试探方向键或 WASD 移动、空格/上箭头/Z/X 跳跃或动作，并根据画面变化锁定有效键位；"
+    "提前预判障碍、坑洞、敌人和弯道，持续推进直至达成目标。"
+)
 _REJECTIONS = frozenset(
     "invalid_number out_of_range invalid_key_chord invalid_key unsupported_key invalid_crop empty_crop "
     "protected_system_menu overlay_blocked cancelled overlay_focused target_not_focused keyboard_not_prepared "
@@ -375,6 +381,16 @@ class Run:
         self.directive = self.last_reply = ""
         self.history.append(dict(action="need_human", reason=reason, effect="user_reported_handled", held_keys=[]))
 
+    def _start_guidance(self):
+        parts = []
+        if self.last_reply and self.last_reply not in self.directive:
+            parts.append(f"当前局势：{self.last_reply}")
+        if self.directive:
+            parts.append(f"操作指南：{self.directive}" if parts else self.directive)
+        if self.scene.mode == "game":
+            parts.append(GAME_GUIDANCE)
+        return "\n".join(parts)[:3800]
+
     async def _frames(self, ws):
         width, period = (GAME_WIDTH, 0.125) if self.scene.mode == "game" else (FULL_WIDTH, 0.33)
         first = True
@@ -398,7 +414,7 @@ class Run:
                         goal_version=self.version,
                         goal=goal,
                         task=goal,
-                        guidance=self.directive,
+                        guidance=self._start_guidance(),
                         os=SYSTEM,
                         model=self.wire.model,
                         mode=self.scene.mode,
