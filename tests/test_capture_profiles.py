@@ -145,7 +145,7 @@ class CaptureProfiles(IsolatedAsyncioTestCase):
         self.assert_jpeg(latest, (960, 600))
 
     async def test_plan_uses_only_the_new_full_desktop_without_a_valid_reference(self):
-        for mode, age_limit in (("game", 1.5), ("office", 5.0)):
+        for mode, age_limit in (("game", 1.5), ("office", 15.0)):
             for ages in (
                 {20: 0.01},                           # Only one cached frame
                 {19: 0.1, 20: 0.01},                 # Too close in time

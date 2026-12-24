@@ -454,7 +454,7 @@ class Run:
 
     @property
     def _max_frame_age(self):
-        return 1.5 if self.scene.mode == "game" else 5.0
+        return 1.5 if self.scene.mode == "game" else 15.0
 
     def _pair(self, pending, screen, refs):
         # Bind verification locally to the exact frame used by the action. Never
@@ -726,7 +726,8 @@ class Run:
         if changed:
             return True
         new_reply = bool(reply and reply != prev_reply and d.get("decision") != "done")
-        if self.directive != old or d.get('decision') == 'replan' or new_reply:
+        should_interrupt = d.get('decision') == 'replan' or (d.get('decision') != 'continue' and (self.directive != old or new_reply))
+        if should_interrupt:
             hint = self._compose_hint(d, reply if new_reply else "")
             if hint:
                 await self._interrupt(ws, hint)
