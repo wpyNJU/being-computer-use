@@ -158,6 +158,36 @@ class Effects(IsolatedAsyncioTestCase):
         self.assertEqual(ack2['executed_count'], 2)
         self.assertEqual(len(ack2['results']), 2)
 
+    async def test_game_v2_receding_horizon_acks_immediately_and_overwrites_tail(self):
+        r = self.run_task
+        r.scene.mode = 'game'
+        r.stream_started = time.monotonic()
+        r.seq += 1
+        r.samples[r.seq] = time.monotonic()
+        r.images[r.seq] = b'f1'
+        chunk1 = [
+            dict(action='key_hold', keys='w', duration_ms=600),
+            dict(action='key_hold', keys='d', duration_ms=200),
+            dict(action='key_hold', keys='a', duration_ms=200),
+        ]
+        await r._action(self.ws, dict(type='action', action=chunk1[0], actions=chunk1, frame_seq=r.seq, action_id='v1'), [])
+        ack1 = self.ws.send_json.await_args.args[0]
+        self.assertTrue(ack1['ok'])
+        self.assertEqual(ack1['executed_count'], 1)
+        self.assertEqual(r.steps, 1)
+        self.assertIsNotNone(r._tail_task)
+        first_tail = r._tail_task
+
+        # New chunk arrives immediately -> overwrites old tail before a2/a3 run.
+        r.seq += 1
+        r.samples[r.seq] = time.monotonic()
+        r.images[r.seq] = b'f2'
+        chunk2 = [dict(action='key_hold', keys='space', duration_ms=250)]
+        await r._action(self.ws, dict(type='action', action=chunk2[0], actions=chunk2, frame_seq=r.seq, action_id='v2'), [])
+        self.assertTrue(first_tail.cancelled())
+        self.assertEqual(r.steps, 2)
+        await r._cancel_tail()
+
     def test_mode_noise_rapid_transition_and_crop(self):
         scene = Scene()
         def see(phase, t, **fields):
