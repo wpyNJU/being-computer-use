@@ -390,7 +390,7 @@ class OverlayTests(unittest.TestCase):
         self.panel.show_settings()
         self.panel.custom_endpoints.click()
         fields = self.panel.fields
-        self.assertEqual(set(fields), {"fast_url", "fast_key", "asr_url", "asr_key", "model", "asr_model"})
+        self.assertEqual(set(fields), {"fast_url", "fast_key", "asr_url", "asr_key", "asr_model"})
         gateway = "wss://one.test/ws/cua"
         asr = "http://127.0.0.1:8001/v1/audio/transcriptions"
         fields["fast_url"].setText(gateway)

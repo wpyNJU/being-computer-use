@@ -278,17 +278,13 @@ class Overlay(QWidget):
         form.addWidget(self.custom_fields)
         form.addSpacing(4)
         model_row = QHBoxLayout()
-        model_row.addWidget(QLabel("模型 ID"))
+        model_row.addWidget(QLabel("模型"), 1)
         self.model_combo = QComboBox()
-        self.model_combo.setEditable(True)
-        self.model_combo.setAccessibleName("模型 ID")
+        self.model_combo.setAccessibleName("模型")
         self.model_combo.setFixedHeight(28)
-        self.model_combo.addItems(["qwen4-35b-a3b", "deepseek-v4.1-flash"])
-        model_edit = self.model_combo.lineEdit()
-        model_edit.setPlaceholderText("qwen4-35b-a3b")
-        model_edit.setAccessibleName("模型 ID")
-        self.fields["model"] = model_edit
-        model_row.addWidget(self.model_combo, 1)
+        self.model_combo.addItem("qwen4-35b-a3b", "qwen4-35b-a3b")
+        self.model_combo.addItem("deepseek-v4.1-flash", "deepseek-v4.1-flash")
+        model_row.addWidget(self.model_combo)
         form.addLayout(model_row)
         form.addSpacing(3)
         think_row = QHBoxLayout()
@@ -358,8 +354,8 @@ class Overlay(QWidget):
                 edit.setText(self._settings.get(key, ""))
             self._asr_url_changed(self.fields["asr_url"].text())
         else:
-            for key, edit in self.fields.items():
-                edit.setText(self._settings.get("model", "") if key == "model" else "")
+            for edit in self.fields.values():
+                edit.setText("")
             self._preview_being_link("")
         self.panel.verticalScrollBar().setValue(0)
         (self.fields["fast_url"] if custom else self.being_link).setFocus()
@@ -500,6 +496,8 @@ class Overlay(QWidget):
         else:
             self._set_custom_endpoints(False)
         self.allow.setChecked(self._settings.get("control_enabled", False))
+        midx = self.model_combo.findData(self._settings.get("model", "qwen4-35b-a3b"))
+        self.model_combo.setCurrentIndex(midx if midx >= 0 else 0)
         idx = self.thinking.findData(self._settings.get("thinking", "off"))
         self.thinking.setCurrentIndex(idx if idx >= 0 else 0)
         ridx = self.resolution.findData(self._settings.get("resolution", "medium"))
@@ -529,9 +527,10 @@ class Overlay(QWidget):
             if self.custom_endpoints.isChecked():
                 values = {k: w.text() for k, w in self.fields.items()}
             else:
-                values = dict(self._settings, being_link=self.being_link.text(), model=self.fields["model"].text())
+                values = dict(self._settings, being_link=self.being_link.text())
             data = normalized({
                 **values,
+                "model": self.model_combo.currentData(),
                 "control_enabled": self.allow.isChecked(),
                 "thinking": self.thinking.currentData(),
                 "resolution": self.resolution.currentData(),
