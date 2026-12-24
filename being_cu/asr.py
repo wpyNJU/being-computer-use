@@ -15,6 +15,33 @@ import aiohttp
 from .config import UserError, being_asr_id, resolve_asr_model, validate_asr_url, validate_being_token
 
 MAX_RESPONSE = 1024 * 1024
+ASR_CONTEXT_MAX_ITEMS = 8
+ASR_CONTEXT_MAX_ITEM_CHARS = 200
+ASR_CONTEXT_MAX_CHARS = 800
+
+
+def _recent_context(provider):
+    """Collect bounded newest-first dialogue turns from an optional context provider."""
+    if not callable(provider):
+        return []
+    items = provider() or ()
+    kept = []
+    total = 0
+    for raw in items:
+        if not isinstance(raw, str):
+            continue
+        line = " ".join(raw.split())
+        if not line:
+            continue
+        if len(line) > ASR_CONTEXT_MAX_ITEM_CHARS:
+            line = line[:ASR_CONTEXT_MAX_ITEM_CHARS]
+        if kept and total + len(line) > ASR_CONTEXT_MAX_CHARS:
+            break
+        kept.append(line)
+        total += len(line)
+        if len(kept) >= ASR_CONTEXT_MAX_ITEMS:
+            break
+    return kept
 
 
 class ASRError(UserError):
@@ -114,9 +141,10 @@ async def _receive(ws):
 
 class Transcriber:
 
-    def __init__(self, http, config):
+    def __init__(self, http, config, *, context=None):
         self.http = http
         self.config = config
+        self.context = context
 
     @property
     def streaming(self):
@@ -150,16 +178,29 @@ class Transcriber:
             }
             if self.config.get("asr_key"):
                 headers["X-Api-Key"] = self.config["asr_key"]
+        request = {
+            "model_name": "bigmodel",
+            "result_type": "full",
+            "enable_punc": True,
+            "enable_itn": True,
+            "enable_ddc": True,
+            "enable_nonstream": True,
+        }
+        recent = _recent_context(self.context)
+        if recent:
+            request["corpus"] = {
+                "context": json.dumps(
+                    {
+                        "context_type": "dialog_ctx",
+                        "context_data": [{"text": item} for item in recent],
+                    },
+                    ensure_ascii=False,
+                )
+            }
         settings = {
             "user": {"uid": "being-computer-use"},
             "audio": {"format": "pcm", "codec": "raw", "rate": 16000, "bits": 16, "channel": 1},
-            "request": {
-                "model_name": "bigmodel",
-                "result_type": "full",
-                "enable_punc": True,
-                "enable_itn": True,
-                "enable_ddc": True,
-            },
+            "request": request,
         }
         ws = None
         reader = None
@@ -215,6 +256,9 @@ class Transcriber:
         form = aiohttp.FormData()
         form.add_field("file", wav, filename="utterance.wav", content_type="audio/wav")
         form.add_field("model", self.config["asr_model"])
+        recent = _recent_context(self.context)
+        if recent:
+            form.add_field("prompt", " ".join(reversed(recent))[:400])
         try:
             async with (
                 asyncio.timeout(15),

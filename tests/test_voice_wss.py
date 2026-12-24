@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from aiohttp import ClientSession, WSMsgType, web
 from aiohttp.test_utils import TestServer
 
-from being_cu.asr import MAX_RESPONSE, Transcriber, _response
+from being_cu.asr import MAX_RESPONSE, Transcriber, _recent_context, _response
 from being_cu.config import ASR_WS_EXAMPLE, UserError, normalized
 from being_cu.voice import Segments, listen
 
@@ -373,3 +373,61 @@ class SaucVoiceTest(IsolatedAsyncioTestCase):
         self.assertNotIn(TOKEN, str(self.emitted.mock_calls))
         self.assertTrue(self.submissions.empty())
         self.mic.close.assert_called_once()
+
+
+class AsrContextTest(IsolatedAsyncioTestCase):
+    def test_recent_context_bounds_and_cleans_turns(self):
+        self.assertEqual(_recent_context(None), [])
+        self.assertEqual(_recent_context(lambda: ["", "  ", None]), [])
+        items = _recent_context(lambda: [f"turn-{i} " + ("x" * 250) for i in range(12)])
+        self.assertEqual(len(items), 4)  # 4 * 200 == 800 char cap
+        self.assertTrue(all(len(x) == 200 for x in items))
+        self.assertTrue(items[0].startswith("turn-0 "))
+
+    async def test_sauc_sends_dialog_ctx_without_hotwords(self):
+        sent = []
+
+        async def recognize(request):
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            async for frame in ws:
+                if frame.type == WSMsgType.BINARY:
+                    kind = frame.data[1] >> 4
+                    flags = frame.data[1] & 15
+                    body = gzip.decompress(frame.data[8:])
+                    if kind == 1:
+                        sent.append(json.loads(body))
+                        await ws.send_bytes(response(1, ""))
+                    elif kind == 2 and (flags & 2):
+                        await ws.send_bytes(response(-1, "打开 GitHub"))
+                        break
+            return ws
+
+        app = web.Application()
+        app.router.add_get("/api/v3/sauc/bigmodel_async", recognize)
+        server = TestServer(app, host="127.0.0.1")
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+        http = await self.enterAsyncContext(ClientSession())
+        url = str(server.make_url("/api/v3/sauc/bigmodel_async").with_scheme("ws"))
+        config = normalized({"asr_url": url, "asr_key": TOKEN, "asr_model": "volc.seedasr.sauc.duration"})
+
+        async def one_chunk():
+            yield b"\x00" * 3200, True
+
+        # Empty context omits corpus
+        text = await Transcriber(http, config, context=lambda: []).stream(one_chunk())
+        self.assertEqual(text, "打开 GitHub")
+        self.assertTrue(sent[0]["request"]["enable_nonstream"])
+        self.assertNotIn("corpus", sent[0]["request"])
+
+        # Non-empty context sends serialized dialog_ctx JSON string without hotwords
+        history = ["已打开 GitHub Trending 页面", "帮我看下 GitHub trending"]
+        text = await Transcriber(http, config, context=lambda: history).stream(one_chunk())
+        self.assertEqual(text, "打开 GitHub")
+        corpus = sent[1]["request"]["corpus"]
+        self.assertIsInstance(corpus["context"], str)
+        ctx = json.loads(corpus["context"])
+        self.assertEqual(ctx["context_type"], "dialog_ctx")
+        self.assertEqual(ctx["context_data"], [{"text": history[0]}, {"text": history[1]}])
+        self.assertNotIn("hotwords", ctx)

@@ -169,6 +169,9 @@ class Conversation:
         self.history.append({"role": "assistant", "text": reply})
         self.emit("message", role, reply)
 
+    def _asr_context(self):
+        return [item["text"] for item in reversed(self.history) if item.get("text")]
+
     def submit(self, message, spoken=False):
         utterance = message.strip()
         if not utterance:
@@ -342,8 +345,12 @@ class Conversation:
 
             try:
                 self.wire.endpoint()
-                await voice.listen(Transcriber(self.wire.http, self.wire.config), audio_event, recognized,
-                                   trace_dir=self.trace_dir)
+                await voice.listen(
+                    Transcriber(self.wire.http, self.wire.config, context=self._asr_context),
+                    audio_event,
+                    recognized,
+                    trace_dir=self.trace_dir,
+                )
             except Exception as exc:
                 record_asr_error(self.trace_dir, exc, stage="listener", outcome="stopped")
                 message = str(exc) if isinstance(exc, UserError) else "语音连接中断，请检查麦克风和转写服务。"
