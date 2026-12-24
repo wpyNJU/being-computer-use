@@ -817,6 +817,14 @@ class Run:
         observed = act in ("wait", "zoom")
         ok = bool(result.get("ok"))
         effect = "observed" if observed and ok else "unverified" if ok else "rejected"
+        if ok and self.scene.mode != "game" and act in ("click", "double_click", "right_click"):
+            self._settle_until = time.monotonic() + 0.3
+            if self.stream_started is not None and before is not None:
+                await asyncio.sleep(0.3)
+                with suppress(Exception):
+                    cap = await self.device("capture", FULL_WIDTH)
+                    if isinstance(cap, tuple) and cap and isinstance(cap[0], bytes):
+                        effect = "unchanged" if cap[0] == before else "changed_unverified"
         held, remaining = result.get("held_keys"), result.get("remaining_ms")
         durations = remaining.values() if isinstance(remaining, dict) else ()
         if not ok:
@@ -850,8 +858,6 @@ class Run:
         record = self.history[-1]
         record.update(step=self.steps, expected=text(raw, 'expected', 240) or text(raw, 'expected_effect', 240))
         if ok:
-            if self.scene.mode != "game" and act in ("click", "double_click", "right_click"):
-                self._settle_until = time.monotonic() + 0.3
             self.guard.ack(action, record, before, self.scene.mode, self.steps, time.monotonic())
         elif result.get("error") != "overlay_focused":
             self.guard.denied += 1
@@ -859,6 +865,8 @@ class Run:
         self.monitor.observe(action, result, record, before=before, mode=self.scene.mode, step=self.steps,
                              seq=info.get('frame_seq', self.seq))
         if not checking and self.monitor.ready.is_set():
+            if self.scene.mode != "game":
+                self._settle_until = max(self._settle_until, time.monotonic() + 0.16)
             signal = self.monitor.trigger
             # Game controls are advisory unless explicitly assessed as ineffective.
             if signal['reason'] == 'failures':
