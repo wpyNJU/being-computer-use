@@ -294,6 +294,7 @@ class Overlay(QWidget):
         self.plan_model_combo.setFixedHeight(28)
         self.plan_model_combo.addItem("qwen4-35b-a3b", "qwen4-35b-a3b")
         self.plan_model_combo.addItem("deepseek-v4.1-flash", "deepseek-v4.1-flash")
+        self.plan_model_combo.addItem("gpt-6.1-terra", "gpt-6.1-terra")
         plan_model_row.addWidget(self.plan_model_combo)
         form.addLayout(plan_model_row)
         form.addSpacing(3)

@@ -22,6 +22,7 @@ _BEING_ID = r"([A-Za-z0-9_-]{1,128})"
 _CUA_ROUTE = re.compile(re.escape(CUA_WS_EXAMPLE).replace(re.escape("{being_id}"), _BEING_ID))
 _ASR_ROUTE = re.compile(re.escape(ASR_WS_EXAMPLE).replace(re.escape("{being_id}"), _BEING_ID))
 MODEL_CHOICES = ("qwen4-35b-a3b", "deepseek-v4.1-flash")
+PLAN_MODEL_CHOICES = ("qwen4-35b-a3b", "deepseek-v4.1-flash", "gpt-6.1-terra")
 DEFAULTS = {
     "model": "qwen4-35b-a3b", "plan_model": "deepseek-v4.1-flash", "fast_url": "", "fast_key": "", "control_enabled": False,
     "asr_url": ASR_WS_EXAMPLE, "asr_key": "", "asr_model": ASR_WS_MODEL, "thinking": "off",
