@@ -83,9 +83,21 @@ py -3.12 -m venv .venv
 
 客户端不建立语音对话或语音合成会话。旧版 Loom 的 `/v1/realtime/...` 和豆包 `/api/v3/duplex/...` 地址会被拒绝。请使用独立的语音识别凭据，勿将原来的 Being Token 填入第三方服务。
 
+## 可插拔 UI 壳与无头模式
+
+底层核心（[engine.py](being_cu/engine.py)）不依赖 Qt，所有 UI 壳通过统一的命令与事件协议驱动引擎：
+
+- **默认单行悬浮条**：`python -m being_cu --shell bar`（默认）
+- **悬浮球示例壳**：`python -m being_cu --shell orb`（左键切语音、双击输指令、右键菜单）
+- **无头引擎 + 本机 WebSocket IPC**（供 Web / Electron / 桌宠等外部前端接入）：
+  ```sh
+  python -m being_cu --headless --ipc-port 8765
+  ```
+  仅监听 `127.0.0.1` 并要求启动 token 鉴权（`ws://127.0.0.1:8765/ws?token=...`），支持 JSON 命令（`submit`、`stop`、`set_voice`、`handled`、`save_settings`、`get_settings`、`update_bounds`）与实时事件推送（`status`、`level`、`voice`、`message`、`takeover`、`activity`、`keys`、`intervention`、`resume`、`takeover_end`）。
+
 ## 开发与验证
 
-[悬浮窗](being_cu/ui.py) · [会话控制](being_cu/runtime.py) · [桌面适配](being_cu/desktop.py) · [执行与规划](being_cu/brain.py) · [WSS 客户端](being_cu/wire.py)
+[引擎核心](being_cu/engine.py) · [本机 IPC](being_cu/ipc.py) · [UI 壳注册表](being_cu/shells/__init__.py) · [悬浮窗](being_cu/ui.py) · [会话控制](being_cu/runtime.py) · [桌面适配](being_cu/desktop.py) · [执行与规划](being_cu/brain.py) · [WSS 客户端](being_cu/wire.py)
 
 在已安装依赖的虚拟环境中执行以下命令。测试使用模拟桌面、合成音频与本机回环服务，不需要真实密钥。
 

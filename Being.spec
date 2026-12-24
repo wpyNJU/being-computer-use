@@ -7,7 +7,7 @@ platform_id = "darwin" if mac else "win32"
 hidden = [f"pynput.{component}._{platform_id}" for component in ("mouse", "keyboard")]
 hidden += [f"pynput._util.{platform_id}", "keyring.backends.macOS" if mac else "keyring.backends.Windows",
            "mss." + ("darwin" if mac else "windows")]
-hidden += collect_submodules("jaraco")
+hidden += collect_submodules("jaraco") + collect_submodules("being_cu.shells") + ["being_cu.ipc"]
 a = Analysis(["launcher.py"], hiddenimports=hidden, datas=copy_metadata("keyring"),
              excludes=["PySide6.QtWebEngineCore", "PySide6.QtQml", "PySide6.QtQuick"])
 pyz = PYZ(a.pure)
