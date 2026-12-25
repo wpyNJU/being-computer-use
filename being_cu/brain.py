@@ -355,12 +355,14 @@ class Run:
                         continue
                     await self._let_user_act(reason, resumed_links)
                     continue
-                self.directive = text(result, "directive")
-                if decision != "replan" or not self.directive or replans >= 2:
-                    raise UserError("未通过最终验收。" + (evidence or self.directive))
+                directive = text(result, "directive") or evidence
+                if decision != "replan" or not directive:
+                    raise UserError("未通过最终验收。" + (evidence or directive))
+                detail = f"{evidence} {directive}" if evidence and evidence not in directive else directive
+                self.directive = f"【上次验收未通过，必须先实际修改并确认画面变化，禁止直接返回 done】{detail}"
                 replans += 1
                 trace("retry", stage="review", version=self.version, step=self.steps)
-                self.emit("message", "assistant", "还需补做 · " + self.directive)
+                self.emit("message", "assistant", "还需补做 · " + directive)
 
     async def _disconnect(self, resumed_links):
         self.samples.clear()
