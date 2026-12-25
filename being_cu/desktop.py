@@ -185,6 +185,8 @@ class Desktop:
         self._screens = threading.local()
         self._screen = self._keyboard = self._mouse = None
         self._deadlines: dict[str, float] = {}
+        self._key_epochs: dict[str, int] = {}
+        self._focus_epoch = 0
         self._key_codes = {}
         self._buttons = {}
         self.blocked_rect = None
@@ -354,7 +356,20 @@ class Desktop:
         if self._mouse is None:
             from pynput import mouse
 
-            self._mouse = mouse.Controller()
+            if sys.platform == "darwin":
+                class _MacMouse(mouse.Controller):
+                    def click(self, button, count=1):
+                        with self as controller:
+                            for idx in range(count):
+                                controller.press(button)
+                                time.sleep(0.025)
+                                controller.release(button)
+                                if idx + 1 < count:
+                                    time.sleep(0.04)
+
+                self._mouse = _MacMouse()
+            else:
+                self._mouse = mouse.Controller()
             self._buttons = {"left": mouse.Button.left, "right": mouse.Button.right}
         self._check_running()
         self._mouse.position = start
@@ -382,6 +397,7 @@ class Desktop:
                 self._buttons["right" if kind == "right_click" else "left"],
                 2 if kind == "double_click" else 1,
             )
+            self._focus_epoch += 1
         return {"px": start[0], "py": start[1]}
 
     def _keyboard_init(self):
@@ -391,7 +407,27 @@ class Desktop:
             from pynput import keyboard
 
             self._key_codes = {k: getattr(keyboard.Key, k) for k in _SPECIAL}
-            self._keyboard = keyboard.Controller()
+            ctrl = keyboard.Controller()
+            if sys.platform == "darwin" and hasattr(ctrl, "modifiers") and hasattr(ctrl, "_mapping"):
+                _ARROW_VKS = frozenset({123, 124, 125, 126})
+                _FN_VKS = _ARROW_VKS | frozenset({115, 116, 117, 119, 121})
+
+                def _mac_handle(key, is_press, _ctrl=ctrl, _Key=keyboard.Key):
+                    import Quartz
+
+                    with _ctrl.modifiers as modifiers:
+                        code = key if key not in (k for k in _Key) else key.value
+                        ev = code._event(modifiers, _ctrl._mapping, is_press)
+                        vk = code.vk
+                        if vk in _FN_VKS:
+                            flags = Quartz.CGEventGetFlags(ev) | Quartz.kCGEventFlagMaskSecondaryFn
+                            if vk in _ARROW_VKS:
+                                flags |= Quartz.kCGEventFlagMaskNumericPad
+                            Quartz.CGEventSetFlags(ev, flags)
+                        Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+
+                ctrl._handle = _mac_handle
+            self._keyboard = ctrl
 
     def prepare_input(self):
         """Read the keyboard layout on the UI thread before enabling desktop actions."""
@@ -413,6 +449,7 @@ class Desktop:
                 try:
                     self._keyboard.release(self._key_codes.get(k, k))
                     del self._deadlines[k]
+                    self._key_epochs.pop(k, None)
                     changed = True
                 except Exception:
                     failed = True
@@ -447,8 +484,9 @@ class Desktop:
         until = self._clock() + seconds
         for k in keys:
             self._check_keyboard()
-            if k not in self._deadlines:
+            if k not in self._deadlines or self._key_epochs.get(k) != self._focus_epoch:
                 self._deadlines[k] = until
+                self._key_epochs[k] = self._focus_epoch
                 self._keyboard.press(self._key_codes.get(k, k))
             else:
                 self._deadlines[k] = max(self._deadlines[k], until)

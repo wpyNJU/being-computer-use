@@ -597,12 +597,25 @@ class Overlay(QWidget):
         if not self.isVisible() or self.is_editing() or not self.owns_keyboard():
             return
         if QApplication.platformName() == "cocoa":
-            from AppKit import NSApplication
+            from AppKit import NSApplication, NSRunningApplication, NSApplicationActivateIgnoringOtherApps
+            import Quartz
 
             app = NSApplication.sharedApplication()
             window = app.keyWindow()
             if window is not None:
                 window.resignKeyWindow()
+            pid = os.getpid()
+            rows = Quartz.CGWindowListCopyWindowInfo(
+                Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements,
+                Quartz.kCGNullWindowID,
+            ) or ()
+            for row in rows:
+                owner_pid = row.get("kCGWindowOwnerPID")
+                if isinstance(owner_pid, int) and owner_pid > 0 and owner_pid != pid and row.get("kCGWindowLayer") == 0:
+                    target = NSRunningApplication.runningApplicationWithProcessIdentifier_(owner_pid)
+                    if target is not None:
+                        target.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
+                        break
             if app.isActive():
                 app.deactivate()
         else:

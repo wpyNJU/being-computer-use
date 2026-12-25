@@ -157,6 +157,19 @@ class DesktopTests(unittest.TestCase):
         self.d.tick()
         self.assertEqual(self.d.held_keys, [])
 
+    def test_click_refocus_forces_fresh_keydown_on_subsequent_key_hold(self):
+        self.assertTrue(self.action("key_hold", keys="right", duration_ms=2000)["ok"])
+        self.assertEqual(self.keyboard.press.call_count, 1)
+        # Continuing without a click only extends the deadline.
+        self.now += 0.3
+        self.assertTrue(self.action("key_hold", keys="right", duration_ms=2000)["ok"])
+        self.assertEqual(self.keyboard.press.call_count, 1)
+        # Clicking a game iframe changes focus epoch; next key_hold must emit a fresh keyDown.
+        self.assertTrue(self.action("click", x=500, y=500)["ok"])
+        self.now += 0.3
+        self.assertTrue(self.action("key_hold", keys="right", duration_ms=2000)["ok"])
+        self.assertEqual(self.keyboard.press.call_count, 2)
+
     def test_key_up_while_focused(self):
         self.action("key_down", keys="left_arrow+arrowup")
         self.d.focused = True
