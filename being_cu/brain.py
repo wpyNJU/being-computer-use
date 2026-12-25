@@ -73,7 +73,7 @@ GAME_EXTRA_RULES = (
     "当前处于游戏模式且存在约 400ms 视觉延迟：看到前方弯道、障碍、坑洞或敌人必须提前约半秒转向或起跳，不要等贴脸再操作。"
     "游戏开始后禁止每步反复 click 画布聚焦，仅在明确失焦时点一次，所有动作名额全部用于真实按键操作（移动、转向、跳跃、组合键）。"
     "尽量少发 wait；竞速/驾驶类在按住前进键（如 w）的同时，高频使用短时长 key_hold（如 a/d 150~300ms）微调居中。"
-    "善用最多 3 步连贯动作规划未来 400~500ms 的操作节拍；严禁以需要实时操作或建议人工游玩为由返回 need_human。"
+    "严禁以需要实时操作或建议人工游玩为由返回 need_human。"
 )
 _REJECTIONS = frozenset(
     "invalid_number out_of_range invalid_key_chord invalid_key unsupported_key invalid_crop empty_crop "
@@ -434,7 +434,7 @@ class Run:
                         model=self.wire.model,
                         fast_model=self.wire.model,
                         mode=self.scene.mode,
-                        max_actions=3 if self.scene.mode == "game" else 1,
+                        max_actions=1,
                         screen_width=frame[1],
                         screen_height=frame[2],
                     )
