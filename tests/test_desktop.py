@@ -32,6 +32,7 @@ class DesktopTests(unittest.TestCase):
 
     def test_capture_retina_crop_and_mask(self):
         # Logical 600x400 capture at 2x backing scale. Overlay on left of crop.
+        self.d.resolution = "medium"
         self.d._screen.grab.return_value = SimpleNamespace(
             size=(1200, 800), bgra=b"\x10\x10\xff\xff" * (1200 * 800)
         )

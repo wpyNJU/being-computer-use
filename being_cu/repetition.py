@@ -1,11 +1,55 @@
 """Bounded execution evidence and strategy control. No raw text in diagnostics."""
 
 import asyncio
+import io
 import re
 import time
 
 from .desktop import _keys, _number, scroll_step
 from .diagnostics import trace
+
+
+def images_visually_same(
+    before: bytes,
+    after: bytes,
+    target_xy: tuple[float, float] | None = None,
+) -> bool:
+    """Compare two JPEG screenshots perceptually (~0.4ms); falls back to byte equality for non-JPEG buffers."""
+    if before == after:
+        return True
+    if not (
+        isinstance(before, bytes)
+        and isinstance(after, bytes)
+        and before.startswith(b"\xff\xd8")
+        and after.startswith(b"\xff\xd8")
+    ):
+        return False
+    try:
+        import numpy as np
+        from PIL import Image
+
+        im1 = Image.open(io.BytesIO(before)).convert("RGB")
+        im2 = Image.open(io.BytesIO(after)).convert("RGB")
+        g1 = np.asarray(im1.resize((160, 90)), dtype=np.float32)
+        g2 = np.asarray(im2.resize((160, 90)), dtype=np.float32)
+        g_diff = float(np.mean(np.abs(g1 - g2)))
+        if target_xy is not None:
+            w, h = im2.size
+            if im1.size != im2.size:
+                im1 = im1.resize((w, h))
+            cx = max(0, min(w - 1, int(round(target_xy[0] / 1000.0 * w))))
+            cy = max(0, min(h - 1, int(round(target_xy[1] / 1000.0 * h))))
+            rx = max(24, int(round(w * 0.06)))
+            ry = max(24, int(round(h * 0.06)))
+            box = (max(0, cx - rx), max(0, cy - ry), min(w, cx + rx), min(h, cy + ry))
+            if box[2] > box[0] and box[3] > box[1]:
+                r1 = np.asarray(im1.crop(box), dtype=np.float32)
+                r2 = np.asarray(im2.crop(box), dtype=np.float32)
+                r_diff = float(np.mean(np.abs(r1 - r2)))
+                return r_diff < 2.0 and g_diff < 2.5
+        return g_diff < 0.8
+    except Exception:
+        return False
 
 _CLICKS = ("click", "right_click", "double_click")
 _KEYS = ("hotkey", "key_hold", "key_down", "key_up")
@@ -254,7 +298,12 @@ class ProgressMonitor:
             return
         _, before, record, step, seq = self.pending
         self.pending = None
-        same = before == jpeg
+        target_xy = None
+        if record.get("action") in ("click", "double_click", "right_click"):
+            rx, ry = record.get("x"), record.get("y")
+            if isinstance(rx, (int, float)) and isinstance(ry, (int, float)):
+                target_xy = (float(rx), float(ry))
+        same = images_visually_same(before, jpeg, target_xy)
         # A changed image could just be animation. Never count it as verified progress.
         if record.get('effect') in ('confirmed_progress', 'no_progress'):
             return

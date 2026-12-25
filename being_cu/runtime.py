@@ -400,7 +400,7 @@ class Runtime(threading.Thread):
         self.settings, self.emit = settings, emit
         self.chat = None
         self.device = Devices(self.stop_now, emit)
-        self.device.desktop.resolution = settings.get("resolution", "medium")
+        self.device.desktop.resolution = settings.get("resolution", "high")
         self.loop = asyncio.new_event_loop()
 
     def send(self, command, *args):
@@ -417,7 +417,7 @@ class Runtime(threading.Thread):
             self.chat.stop()
             self.chat.history.clear()
             self.chat.wire.config = args[0]
-            self.device.desktop.resolution = args[0].get("resolution", "medium")
+            self.device.desktop.resolution = args[0].get("resolution", "high")
             self.emit("status", "设置已保存", False)
         elif command == "stop":
             self.chat.stop(keep_voice=True)

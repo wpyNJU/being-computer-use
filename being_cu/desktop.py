@@ -199,7 +199,7 @@ class Desktop:
         self.focused = False
         self.owns_keyboard = False
         self.cancelled = lambda: False
-        self.resolution = "medium"
+        self.resolution = "high"
         # MSS uses points on macOS, physical pixels on DPI-aware Windows processes.
         self.scale = 1.0
 
@@ -269,7 +269,7 @@ class Desktop:
     def resolve_capture(self, max_width: int = FULL_WIDTH) -> tuple[int, int]:
         """Resolve requested width and JPEG quality using the active resolution tier."""
         requested = int(_number(max_width, 1, 4096))
-        tier = self.resolution if self.resolution in RESOLUTION_PROFILES else "medium"
+        tier = self.resolution if self.resolution in RESOLUTION_PROFILES else "high"
         profile = RESOLUTION_PROFILES[tier]
         if tier == "medium":
             return requested, profile["quality"]

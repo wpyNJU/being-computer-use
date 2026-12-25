@@ -30,9 +30,9 @@ class CaptureProfiles(IsolatedAsyncioTestCase):
         self.desktop.filtered_capture = Mock(side_effect=grab)
         self.wire = SimpleNamespace(model="synthetic", plan=AsyncMock(return_value={"decision": "continue"}))
         reference = io.BytesIO()
-        Image.new("RGB", (8, 8)).save(reference, "JPEG", quality=80)
+        Image.new("RGB", (8, 8)).save(reference, "JPEG", quality=85)
         with Image.open(reference) as jpeg:
-            self.quality_80 = jpeg.quantization
+            self.quality_85 = jpeg.quantization
 
     async def device(self, method, *args):
         self.assertEqual(method, "capture")
@@ -47,7 +47,7 @@ class CaptureProfiles(IsolatedAsyncioTestCase):
             jpeg.load()
             self.assertEqual(jpeg.format, "JPEG")
             self.assertEqual(jpeg.size, size)
-            self.assertEqual(jpeg.quantization, self.quality_80)
+            self.assertEqual(jpeg.quantization, self.quality_85)
 
     def test_small_crop_is_never_upscaled(self):
         data, width, height = self.desktop.capture(768, (100, 100, 200, 300))
@@ -64,14 +64,14 @@ class CaptureProfiles(IsolatedAsyncioTestCase):
         trace.assert_called_once()
         self.assertEqual(trace.call_args.args, ("capture",))
         fields = trace.call_args.kwargs
-        self.assertEqual((fields["width"], fields["height"], fields["max_width"]), (1600, 1000, 768))
-        self.assertEqual((fields["jpeg_width"], fields["jpeg_height"], fields["jpeg_quality"]), (320, 400, 80))
+        self.assertEqual((fields["width"], fields["height"], fields["max_width"]), (1600, 1000, 1024))
+        self.assertEqual((fields["jpeg_width"], fields["jpeg_height"], fields["jpeg_quality"]), (320, 400, 85))
         self.assertEqual(fields["jpeg_bytes"], len(data))
         self.assertNotIn(data, fields.values())
 
     async def test_execution_profiles_keep_monitor_coordinates_on_the_wire(self):
         game_region = dict(left=-1280, top=144, width=960, height=800)
-        for mode, region, size in (("office", DISPLAY, (960, 600)), ("game", game_region, (576, 480))):
+        for mode, region, size in (("office", DISPLAY, (1280, 800)), ("game", game_region, (768, 640))):
             with self.subTest(mode=mode):
                 runner = self.runner(mode)
                 # Stop the producer immediately after it hands off the first packet.
@@ -93,7 +93,7 @@ class CaptureProfiles(IsolatedAsyncioTestCase):
         self.desktop.filtered_capture.assert_called_once_with(DISPLAY)
         kind, _, _, image = self.wire.plan.await_args.args
         self.assertEqual(kind, "intent")
-        self.assert_jpeg(image, (1080, 675))
+        self.assert_jpeg(image, (1440, 900))
 
     async def check_plan(self, mode, ages, expected_refs):
         runner = self.runner(mode)
@@ -108,7 +108,7 @@ class CaptureProfiles(IsolatedAsyncioTestCase):
         self.wire.plan.assert_awaited_once()
         kind, _, context, latest = self.wire.plan.await_args.args
         self.assertEqual(kind, "plan")
-        self.assert_jpeg(latest, (960, 600))
+        self.assert_jpeg(latest, (1280, 800))
         refs = self.wire.plan.await_args.kwargs.get("frame_seqs", ())
         self.assertEqual(list(refs), expected_refs)
         self.assertIn("全屏", context["view"])
@@ -142,7 +142,7 @@ class CaptureProfiles(IsolatedAsyncioTestCase):
         self.assertIsNone(retry.args[2]["reference_crop"])
         (latest,) = retry.args[3:]
         self.assertIs(latest, first.args[3])
-        self.assert_jpeg(latest, (960, 600))
+        self.assert_jpeg(latest, (1280, 800))
 
     async def test_plan_uses_only_the_new_full_desktop_without_a_valid_reference(self):
         for mode, age_limit in (("game", 1.5), ("office", 15.0)):
