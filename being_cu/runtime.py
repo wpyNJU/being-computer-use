@@ -364,10 +364,15 @@ class Conversation:
                     self._idle()
 
     def stop(self, *, keep_voice=False):
+        was_running = bool((self.turn and not self.turn.done()) or self.pending_human is not None)
         self.generation += 1
         self.device.cancelled.set()
         if self.turn and not self.turn.done():
             self.turn.cancel()
+        if was_running:
+            marker = "用户已手动停止并取消上一个任务；除非用户明确要求继续旧任务，否则后续输入一律按全新独立任务处理。"
+            if not self.history or self.history[-1].get("text") != marker:
+                self.history.append({"role": "system", "text": marker})
         if not keep_voice:
             self.set_voice(False)
         self.reconnecting = False

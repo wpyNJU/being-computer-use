@@ -9,7 +9,15 @@ import sys
 from .config import DEFAULTS
 from .engine import Engine, load_engine
 from .shells import available_shells, load_shell
-from .shells.bar import BarBridge as Bridge  # Backwards-compatible alias for existing callers/tests.
+
+
+def __getattr__(name: str):
+    """Lazily expose Bridge for backwards compatibility without importing Qt in --headless mode."""
+    if name == "Bridge":
+        from .shells.bar import BarBridge
+
+        return BarBridge
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
