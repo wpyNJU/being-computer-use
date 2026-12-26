@@ -24,6 +24,7 @@ RESOLUTION_PROFILES = {
 
 _POINTER = {"move", "click", "double_click", "right_click", "scroll", "drag"}
 _KEYBOARD = {"hotkey", "key_down", "key_up", "key_hold"}
+_REPEATABLE_MOVE_KEYS = {"left", "right", "up", "down", "w", "a", "s", "d", "shift"}
 KEYBOARD_INPUT = (_KEYBOARD - {"key_up"}) | {"type"}
 _MODS = {"cmd", "alt", "ctrl", "shift"}
 _SPECIAL = _MODS | {
@@ -392,11 +393,17 @@ class Desktop:
                     self._mouse.position = point
             finally:
                 self._mouse.release(button)
+        elif kind == "double_click":
+            self._mouse.click(self._buttons["left"], 2)
+            self._focus_epoch += 1
         elif kind != "move":
-            self._mouse.click(
-                self._buttons["right" if kind == "right_click" else "left"],
-                2 if kind == "double_click" else 1,
-            )
+            # Hold mouse button briefly (55ms) so WebGL/Canvas/game engines never drop single-frame clicks.
+            button = self._buttons["right" if kind == "right_click" else "left"]
+            self._mouse.press(button)
+            try:
+                time.sleep(0.055)
+            finally:
+                self._mouse.release(button)
             self._focus_epoch += 1
         return {"px": start[0], "py": start[1]}
 
@@ -490,6 +497,10 @@ class Desktop:
                 self._keyboard.press(self._key_codes.get(k, k))
             else:
                 self._deadlines[k] = max(self._deadlines[k], until)
+                # Virtual pynput press() emits no OS key-repeat events; re-assert continuous
+                # movement keys on renewal so games that reset key state on load/respawn recover immediately.
+                if k in _REPEATABLE_MOVE_KEYS:
+                    self._keyboard.press(self._key_codes.get(k, k))
         self._emit_keys(self.held_keys)
 
     def _chord(self, keys):

@@ -122,7 +122,8 @@ class DesktopTests(unittest.TestCase):
         self.mouse.click.assert_called_once_with("left", 2)
         self.assertTrue(self.action("right_click", x=1000, y=1000)["ok"])
         self.assertEqual(self.mouse.position, (1199, 799))
-        self.mouse.click.assert_called_with("right", 1)
+        self.mouse.press.assert_called_with("right")
+        self.mouse.release.assert_called_with("right")
         self.assertTrue(self.action("scroll", delta_y=-4)["ok"])
         self.mouse.scroll.assert_called_once_with(0, -4)
         self.assertTrue(self.action("scroll", delta_y=-500)["ok"])
@@ -159,17 +160,25 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.d.held_keys, [])
 
     def test_click_refocus_forces_fresh_keydown_on_subsequent_key_hold(self):
-        self.assertTrue(self.action("key_hold", keys="right", duration_ms=2000)["ok"])
+        self.assertTrue(self.action("key_hold", keys="space", duration_ms=2000)["ok"])
         self.assertEqual(self.keyboard.press.call_count, 1)
-        # Continuing without a click only extends the deadline.
+        # Continuing a non-repeatable key without a click only extends the deadline.
         self.now += 0.3
-        self.assertTrue(self.action("key_hold", keys="right", duration_ms=2000)["ok"])
+        self.assertTrue(self.action("key_hold", keys="space", duration_ms=2000)["ok"])
         self.assertEqual(self.keyboard.press.call_count, 1)
         # Clicking a game iframe changes focus epoch; next key_hold must emit a fresh keyDown.
         self.assertTrue(self.action("click", x=500, y=500)["ok"])
         self.now += 0.3
-        self.assertTrue(self.action("key_hold", keys="right", duration_ms=2000)["ok"])
+        self.assertTrue(self.action("key_hold", keys="space", duration_ms=2000)["ok"])
         self.assertEqual(self.keyboard.press.call_count, 2)
+
+    def test_movement_key_renewal_reasserts_press(self):
+        self.action("key_hold", keys="right+space", duration_ms=1000)
+        self.action("key_hold", keys="right+space", duration_ms=1000)
+        # Continuous movement key 'right' re-asserts keydown on renewal; 'space' does not double-trigger.
+        pressed = [call.args[0] for call in self.keyboard.press.call_args_list]
+        self.assertEqual(pressed.count("right"), 2)
+        self.assertEqual(pressed.count("space"), 1)
 
     def test_key_up_while_focused(self):
         self.action("key_down", keys="left_arrow+arrowup")
@@ -181,7 +190,8 @@ class DesktopTests(unittest.TestCase):
         self.action("key_down", keys="j")
         self.d.owns_keyboard = True
         self.assertTrue(self.action("click", x=500, y=500)["ok"])
-        self.mouse.click.assert_called_once_with("left", 1)
+        self.mouse.press.assert_called_once_with("left")
+        self.mouse.release.assert_called_once_with("left")
         clipboard = MagicMock()
         with patch.dict(sys.modules, {"pyperclip": clipboard}):
             for kind in ("type", "hotkey", "key_down", "key_hold"):
