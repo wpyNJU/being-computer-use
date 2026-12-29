@@ -44,6 +44,10 @@ _SPECIAL = _MODS | {
 }
 _ALIASES = {
     "command": "cmd",
+    "win": "cmd",
+    "windows": "cmd",
+    "super": "cmd",
+    "meta": "cmd",
     "control": "ctrl",
     "option": "alt",
     "return": "enter",
@@ -55,6 +59,19 @@ _ALIASES = {
     "del": "delete",
     **{k: d for d in ("up", "down", "left", "right") for k in ("arrow" + d, "arrow_" + d, d + "_arrow")},
 }
+_WIN_SAFE_CHORDS = frozenset({
+    frozenset({"cmd", "d"}),
+    frozenset({"cmd", "m"}),
+    frozenset({"cmd", "shift", "m"}),
+    frozenset({"cmd", "down"}),
+    frozenset({"cmd", "up"}),
+    frozenset({"cmd", "left"}),
+    frozenset({"cmd", "right"}),
+    frozenset({"cmd", "tab"}),
+    frozenset({"cmd", "e"}),
+    frozenset({"cmd", "s"}),
+    frozenset({"cmd", "i"}),
+})
 
 
 class Rejected(ValueError):
@@ -174,7 +191,8 @@ _KEY_LABELS = {
 
 
 def _format_keys(keys):
-    parts = [_KEY_LABELS.get(k, k.upper() if len(k) == 1 else k) for k in keys]
+    labels = {**_KEY_LABELS, "cmd": "Win"} if sys.platform == "win32" else _KEY_LABELS
+    parts = [labels.get(k, k.upper() if len(k) == 1 else k) for k in keys]
     return " + ".join(parts)
 
 
@@ -505,10 +523,14 @@ class Desktop:
 
     def _chord(self, keys):
         # Modifier shortcuts are atomic; no Ctrl/Alt/Cmd survives the action.
-        if sys.platform != "darwin" and "cmd" in keys:
-            raise Rejected("protected_shortcut")
         if len(set(keys) - _MODS) != 1:
             raise Rejected("invalid_shortcut")
+        if "cmd" in keys:
+            if sys.platform == "win32":
+                if frozenset(keys) not in _WIN_SAFE_CHORDS:
+                    raise Rejected("protected_shortcut")
+            elif sys.platform != "darwin":
+                raise Rejected("protected_shortcut")
         combined = set(keys) | set(self._deadlines)
         for unsafe in (
             {"cmd", "q"},
@@ -524,6 +546,8 @@ class Desktop:
         self.release()
         try:
             self._press(keys, 0.08)
+            if sys.platform == "win32" and "cmd" in keys:
+                time.sleep(0.03)
         finally:
             self.release()
         self._emit_keys(keys, flash=True)

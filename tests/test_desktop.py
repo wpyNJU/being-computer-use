@@ -10,8 +10,8 @@ from unittest.mock import MagicMock, patch
 
 from PIL import Image
 
-from being_cu.desktop import Desktop, Rejected, install_escape
-from being_cu.config import UserError
+from being_cu.desktop import Desktop, FULL_WIDTH, Rejected, _format_keys, install_escape
+from being_cu.config import DEFAULTS, UserError
 from being_cu.runtime import validate_desktop_access
 
 
@@ -337,6 +337,57 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(calls, [1, 1])
         self.assertEqual(set(keys), {(0, 53)})
         keyboard.Listener.assert_not_called()
+
+    def test_windows_safe_win_shortcuts_and_protected_blocks(self):
+        with patch.object(sys, "platform", "win32"), patch("being_cu.desktop.time.sleep"):
+            for spec, expected_keys in (
+                ("win+d", ["cmd", "d"]),
+                ("win+down", ["cmd", "down"]),
+                ("windows+m", ["cmd", "m"]),
+                ("super+up", ["cmd", "up"]),
+                ("win+shift+m", ["cmd", "shift", "m"]),
+                ("win+e", ["cmd", "e"]),
+                ("win+i", ["cmd", "i"]),
+                ("win+s", ["cmd", "s"]),
+                ("win+left", ["cmd", "left"]),
+                ("win+right", ["cmd", "right"]),
+                ("win+tab", ["cmd", "tab"]),
+            ):
+                with self.subTest(spec=spec):
+                    self.keyboard.reset_mock()
+                    res = self.action("hotkey", keys=spec)
+                    self.assertTrue(res["ok"], res)
+                    self.assertEqual([c.args[0] for c in self.keyboard.press.call_args_list], expected_keys)
+                    self.assertEqual(
+                        [c.args[0] for c in self.keyboard.release.call_args_list],
+                        list(reversed(expected_keys)),
+                    )
+                    self.assertEqual(self.d.held_keys, [])
+            self.assertEqual(_format_keys(["cmd", "down"]), "Win + ↓")
+            for blocked, err in (
+                ("win+l", "protected_shortcut"),
+                ("win+r", "protected_shortcut"),
+                ("win+x", "protected_shortcut"),
+                ("win+q", "protected_shortcut"),
+                ("cmd+q", "protected_shortcut"),
+                ("win", "invalid_shortcut"),
+            ):
+                with self.subTest(blocked=blocked):
+                    self.keyboard.reset_mock()
+                    res = self.action("hotkey", keys=blocked)
+                    self.assertFalse(res["ok"])
+                    self.assertEqual(res["error"], err)
+                    self.keyboard.press.assert_not_called()
+
+        with patch.object(sys, "platform", "linux"):
+            res = self.action("hotkey", keys="win+d")
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["error"], "protected_shortcut")
+
+    def test_default_resolution_is_high_1280(self):
+        self.assertEqual(DEFAULTS["resolution"], "high")
+        self.assertEqual(Desktop().resolution, "high")
+        self.assertEqual(Desktop().resolve_capture(FULL_WIDTH), (1280, 85))
 
 
 if __name__ == "__main__":

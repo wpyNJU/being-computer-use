@@ -41,6 +41,8 @@ class FeedbackFixesTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("下载或安装软件", BASE)
         self.assertIn("用户已手动停止并取消上一个任务", INTENT)
         self.assertIn("不要安装下载", INTENT)
+        self.assertIn("严禁写成“桌面可见”", INTENT)
+        self.assertIn("win+down", SCENE)
         self.assertIn("审批/报销/表单提交", PLAN)
 
     async def test_stop_records_cancel_boundary_without_erasing_memory(self):
