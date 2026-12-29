@@ -1,10 +1,11 @@
 """Verify slow-brain real-clock timing injection and per-step age_s."""
 
+from datetime import datetime, timedelta, timezone
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from being_cu.brain import PLAN, Run, _is_reload_action
+from being_cu.brain import BASE, PLAN, Run, _is_reload_action, current_time_text, resolve
 
 
 class PlanTimingTests(unittest.IsolatedAsyncioTestCase):
@@ -74,6 +75,23 @@ class PlanTimingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx["recent"][1]["age_s"], 1.5)
         # Ensure underlying runner.history dicts stay untouched
         self.assertNotIn("age_s", run.history[0])
+        self.assertIn("current_time", ctx)
+
+    async def test_wall_clock_current_time_injected_in_intent_and_context(self):
+        sample = datetime(2026, 12, 29, 20, 15, 30, tzinfo=timezone(timedelta(hours=8)))
+        formatted = current_time_text(sample)
+        self.assertEqual(formatted, "2026-12-29 20:15:30 星期二 (UTC+08:00)")
+        self.assertIn("current_time", BASE)
+
+        wire = SimpleNamespace(plan=AsyncMock(return_value={"intent": "chat", "reply": "ok"}))
+        device = AsyncMock()
+        with patch("being_cu.brain.current_time_text", return_value=formatted):
+            await resolve(wire, device, [], "text", "今天几号", False)
+            intent_ctx = wire.plan.call_args.args[2]
+            self.assertEqual(intent_ctx["current_time"], formatted)
+
+            run = self._make_run(100.0)
+            self.assertEqual(run.context()["current_time"], formatted)
 
 
 if __name__ == "__main__":
