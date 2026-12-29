@@ -21,7 +21,7 @@ _LEGACY_CUA = "wss://115.190.110.32/cua/ws/cua"
 _BEING_ID = r"([A-Za-z0-9_-]{1,128})"
 _CUA_ROUTE = re.compile(re.escape(CUA_WS_EXAMPLE).replace(re.escape("{being_id}"), _BEING_ID))
 _ASR_ROUTE = re.compile(re.escape(ASR_WS_EXAMPLE).replace(re.escape("{being_id}"), _BEING_ID))
-MODEL_CHOICES = ("qwen4-35b-a3b", "deepseek-v4.1-flash", "gpt-6.1-terra", "qwen4-cua-grpo")
+MODEL_CHOICES = ("qwen4-35b-a3b", "deepseek-v4.1-flash", "qwen4-cua-grpo")
 PLAN_MODEL_CHOICES = MODEL_CHOICES
 DEFAULTS = {
     "model": "qwen4-35b-a3b", "plan_model": "deepseek-v4.1-flash", "fast_url": "", "fast_key": "", "control_enabled": False,
@@ -175,6 +175,8 @@ def normalized(data):
     if cua_id and asr_id and (cua_id != asr_id or result["fast_key"] != result["asr_key"]):
         raise UserError("执行和转写需使用同一个 Being，请重新粘贴完整链接。")
     result["asr_model"] = resolve_asr_model(result["asr_url"], result["asr_model"])
+    if result.get("model") == "gpt-6.1-terra":
+        result["model"] = DEFAULTS["model"]
     plan_model = str(data.get("plan_model") or result.get("plan_model") or DEFAULTS["plan_model"]).strip()
     result["plan_model"] = plan_model if plan_model in PLAN_MODEL_CHOICES else DEFAULTS["plan_model"]
     thinking = str(data.get("thinking", result.get("thinking", "off")) or "off").strip().lower()

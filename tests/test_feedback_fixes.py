@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from being_cu.brain import BASE, INTENT, PLAN, SCENE
+from being_cu.config import DEFAULTS, MODEL_CHOICES, PLAN_MODEL_CHOICES, normalized
 from being_cu.runtime import Conversation
 
 
@@ -70,6 +71,13 @@ class FeedbackFixesTests(unittest.IsolatedAsyncioTestCase):
         chat.stop(keep_voice=True)
         await chat.release_task
         self.assertEqual(len(chat.history), 3)
+
+    def test_external_terra_model_removed_from_choices_and_normalized(self):
+        self.assertNotIn("gpt-6.1-terra", MODEL_CHOICES)
+        self.assertNotIn("gpt-6.1-terra", PLAN_MODEL_CHOICES)
+        cfg = normalized({"model": "gpt-6.1-terra", "plan_model": "gpt-6.1-terra"})
+        self.assertEqual(cfg["model"], DEFAULTS["model"])
+        self.assertEqual(cfg["plan_model"], DEFAULTS["plan_model"])
 
 
 if __name__ == "__main__":
