@@ -2,8 +2,11 @@
 
 import builtins
 import io
+import subprocess
+import sys
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from PIL import Image, ImageDraw
@@ -166,3 +169,54 @@ class VisualDiffTests(unittest.TestCase):
             self.assertTrue(images_visually_same(base, far_change, (500.0, 500.0)))
             self.assertFalse(images_visually_same(base, self._jpeg(color=(90, 90, 90))))
             self.assertFalse(images_visually_same(b"raw-a", b"raw-b"))
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows synchronous stdin pipe deadlock regression")
+    def test_windows_blocked_stdin_pipe_does_not_deadlock(self):
+        """Regression test for Windows stdin-pipe lock vs lazy numpy/OpenBLAS DllMain deadlock."""
+        repo_root = str(Path(__file__).resolve().parents[1])
+        child = (
+            "import ctypes, io, msvcrt, os, sys, threading, time\n"
+            f"sys.path.insert(0, {repo_root!r})\n"
+            "from PIL import Image\n"
+            "from being_cu.repetition import images_visually_same\n"
+            "def _jpeg(c):\n"
+            "    b = io.BytesIO(); Image.new('RGB', (320, 180), c).save(b, 'JPEG', quality=85); return b.getvalue()\n"
+            "j1, j2 = _jpeg((30, 30, 30)), _jpeg((210, 210, 210))\n"
+            "fd = msvcrt.open_osfhandle(ctypes.windll.kernel32.GetStdHandle(-10), os.O_BINARY)\n"
+            "reader = os.fdopen(fd, 'rb', 0)\n"
+            "eof = threading.Event()\n"
+            "def _listen():\n"
+            "    reader.readline(512)\n"
+            "    eof.set()\n"
+            "threading.Thread(target=_listen, daemon=True).start()\n"
+            "time.sleep(0.15)\n"
+            "assert not eof.is_set(), 'stdin pipe closed prematurely'\n"
+            "res = []\n"
+            "t = threading.Thread(target=lambda: res.append(images_visually_same(j1, j2, (500.0, 500.0))), daemon=True)\n"
+            "t.start(); t.join(5.0)\n"
+            "assert not t.is_alive(), 'images_visually_same deadlocked with blocked stdin pipe'\n"
+            "assert not eof.is_set(), 'stdin pipe was not held blocked during call'\n"
+            "assert res == [False], f'unexpected result: {res}'\n"
+            "assert 'numpy' not in sys.modules, 'numpy was unexpectedly imported'\n"
+            "os._exit(0)\n"
+        )
+        proc = subprocess.Popen(
+            [sys.executable, "-c", child],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            proc.wait(timeout=10)
+            out = proc.stdout.read() if proc.stdout else ""
+            err = proc.stderr.read() if proc.stderr else ""
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            self.fail("Child process deadlocked while calling images_visually_same with blocked stdin pipe")
+        finally:
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
+        self.assertEqual(proc.returncode, 0, msg=f"stderr={err!r} stdout={out!r}")
