@@ -242,6 +242,23 @@ class Desktop:
 
             self._screens.handle = getattr(mss, "MSS", mss.mss)()
         monitors = self._screen.monitors[1:]
+        if not monitors and hasattr(self._screens, "handle"):
+            # mss caches self._monitors permanently on first call; drop a stale empty cache.
+            self.close_screen()
+            import mss
+
+            self._screens.handle = getattr(mss, "MSS", mss.mss)()
+            monitors = self._screen.monitors[1:]
+        if not monitors and sys.platform == "darwin" and self._shared_screen is None:
+            try:
+                import Quartz
+
+                rect = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID())
+                w, h = int(rect.size.width), int(rect.size.height)
+                if w > 0 and h > 0:
+                    return dict(left=int(rect.origin.x), top=int(rect.origin.y), width=w, height=h)
+            except Exception:
+                pass
         if not monitors:
             raise RuntimeError("没有可用的主显示器")
         return next((m for m in monitors if m.get("is_primary")), None) or next(
