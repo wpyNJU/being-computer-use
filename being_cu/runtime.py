@@ -13,7 +13,7 @@ from PIL import Image
 
 from . import voice
 from .asr import ASRError, Transcriber
-from .brain import Run, cancel_all, resolve, text
+from .brain import HumanHandoff, Run, cancel_all, resolve, text
 from .config import UserError
 from .desktop import Desktop, FULL_WIDTH, JPEG_QUALITY, KEYBOARD_INPUT, install_escape
 from .diagnostics import record_asr_error, task_trace, trace, trace_error
@@ -297,7 +297,6 @@ class Conversation:
             if reply:
                 self._reply(reply)
             runner = Run(link, self.device, self.emit, utterance, intent)
-            runner.on_human = self.wait_for_human
             runner.reconnect = self.wire.connect
             self.emit("takeover", runner.goal)
             work = asyncio.create_task(runner.execute())
@@ -308,6 +307,9 @@ class Conversation:
                     watchdog.result()
                 self._reply(work.result(), role="summary")
                 trace("verified", steps=runner.steps, frames=runner.seq)
+            except HumanHandoff as exc:
+                self._reply(str(exc), role="human")
+                trace("need_human_notice", steps=runner.steps, frames=runner.seq)
             finally:
                 try:
                     await cancel_all(work, watchdog)

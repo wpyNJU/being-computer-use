@@ -463,14 +463,10 @@ class Overlay(QWidget):
             self.takeover.activity(f"{text}  ·  {self._goal}")
 
     def need_human(self, request_id, reason):
-        self._pending = request_id
-        self.takeover.pause()
-        self.notice.hide()
-        self.entry.clearFocus()
-        self.entry.setEnabled(False)
-        self.mode.setEnabled(False)
-        self.intervention.present(reason)
-        self.input_focus_changed.emit(True)
+        self._pending = None
+        self.takeover.finish()
+        self.intervention.hide()
+        self.notice.present("human", reason)
 
     def _handled(self):
         if self._pending is not None:

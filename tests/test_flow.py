@@ -237,69 +237,16 @@ class Flow(IsolatedAsyncioTestCase):
         self.assertEqual(detail, [(1080,), (1080, (340, 340, 660, 660)), (1080,), (1080,)])
         self.assertEqual(self.device.events[-1][0], "release")
 
-    async def _pause_for_user(self):
+    async def test_need_human_shows_notice_without_blocking_modal(self):
         reason = "请手动完成登录。"
         self.actions = [{"action": "need_human", "reason": reason}]
-        paused = asyncio.get_running_loop().create_future()
-
-        def emit(*event):
-            self.messages.append(event)
-            if event[0] == "intervention" and not paused.done():
-                paused.set_result(event)
-
-        self.chat.emit = emit
         self.chat.submit("检查一下")
-        _, request_id, explanation = await asyncio.wait_for(paused, 3)
-        self.assertIs(type(request_id), int)
-        self.assertIn(reason, explanation)
-        self.assertEqual(self.sockets, ["/ws/cua"])
-        self.assertFalse(self.chat.turn.done())
+        await asyncio.wait_for(self.chat.turn, 3)
+        self.assertIn(("message", "human", reason), self.messages)
+        self.assertFalse(any(e[0] == "intervention" for e in self.messages))
         self.assertIn("release", [m for m, _ in self.device.events])
-        return request_id
-
-    async def test_intervention_requires_handled_then_new_socket_and_fresh_frame(self):
-        request_id = await self._pause_for_user()
-        turn = self.chat.turn
-        sent = len(self.calls)
-        captures = sum(m == "capture" for m, _ in self.device.events)
-        self.chat.submit("检查一下", spoken=True)  # Unintended speech echo cannot confirm a manual step.
-        self.chat.handled(request_id + 1)
-        await asyncio.sleep(0.4)  # Longer than one office frame interval.
-        self.assertIs(self.chat.turn, turn)
-        self.assertFalse(turn.done())
-        self.assertEqual(len(self.calls), sent)
-        self.assertEqual(len(self.sockets), 1)
-        self.assertEqual(sum(m == "capture" for m, _ in self.device.events), captures)
-
-        fresh = io.BytesIO()
-        Image.new("RGB", (16, 8), "white").save(fresh, "JPEG")
-        self.device.frame = fresh.getvalue(), 1200, 600
-        self.actions = [{"action": "done", "summary": "已登录"}]
-        self.reviews = [{"decision": "done", "evidence": "项目已出现", "reply": "已确认登录"}]
-        self.chat.handled(request_id)
-        await asyncio.wait_for(turn, 5)
-        self.assertEqual(self.sockets, ["/ws/cua", "/ws/cua"])
-        self.assertIn(("message", "summary", "已确认登录"), self.messages)
-        self.assertEqual(self.calls[-1]["system"], REVIEW)
-        self.assertGreaterEqual(len(self.calls) - sent, 2)
-        for call in self.calls[sent:]:
-            self.assertEqual(call["images"], [base64.b64encode(fresh.getvalue()).decode()])
-            self.assertFalse(call.get("frame_seqs"))
-
-    async def test_stop_while_waiting_discards_late_handled(self):
-        request_id = await self._pause_for_user()
-        sent = len(self.calls)
-        turn = self.chat.turn
-        self.chat.stop()
-        await asyncio.wait_for(asyncio.gather(turn, return_exceptions=True), 2)
-        self.chat.handled(request_id)
-        await asyncio.sleep(0.25)
-        self.assertIs(self.chat.turn, turn)
-        self.assertTrue(turn.done())
-        self.assertTrue(self.device.cancelled.is_set())
-        self.assertEqual(self.sockets, ["/ws/cua"])
-        self.assertEqual(len(self.calls), sent)
-        self.assertNotIn("execute", [m for m, _ in self.device.events])
+        self.assertEqual(self.chat.history[-1], {"role": "assistant", "text": reason})
+        self.assertIsNone(self.chat.pending_human)
 
     async def test_direct_voice_to_qwen_without_screen(self):
         self.wire.config["control_enabled"] = False

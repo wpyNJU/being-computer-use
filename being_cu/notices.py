@@ -109,6 +109,9 @@ class Notice(_Surface):
         if role == "summary":
             title, color = "✓ 任务完成", "#ffd166"
             self._palette = ("#3d2c12", "#2e2316", "#241d1c", "#f5b841")
+        elif role == "human":
+            title, color = "需要你处理", "#ffb4a8"
+            self._palette = ("#3b1e24", "#2b1d28", "#231c2e", "#e07a7a")
         elif role == "user":
             title, color = "你", "#b0caff"
         elif role in ("system", "error"):

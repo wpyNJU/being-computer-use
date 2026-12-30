@@ -288,6 +288,10 @@ async def cancel_all(*tasks):
     await asyncio.gather(*(task for task in tasks if task is not None), return_exceptions=True)
 
 
+class HumanHandoff(UserError):
+    """Non-blocking handoff requesting user action via bottom-right notice."""
+
+
 class Run:
     def __init__(self, wire, device, emit, utterance, intent):
         self.wire, self.device, self.emit = wire, device, emit
@@ -454,7 +458,7 @@ class Run:
     async def _let_user_act(self, reason, resumed_links):
         # stream() has already stopped the producers, released keys and sent stop_task.
         if self.on_human is None:
-            raise UserError(reason)
+            raise HumanHandoff(reason)
         await self._disconnect(resumed_links)
         settled = await self.on_human(reason)
         connected = False

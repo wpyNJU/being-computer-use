@@ -128,20 +128,13 @@ class OverlayTests(unittest.TestCase):
         panel.need_human(42, "请登录")
         self.assertFalse(bar.isVisible())
         self.assertFalse(bar.timer.isActive())
-        self.assertTrue(panel.intervention.isVisible())
-        self.assertFalse(panel.entry.isEnabled())
-        QTest.keyClick(panel.intervention, Qt.Key_Return)
-        self.assertEqual(events, [])
-        panel.intervention.handled_button.click()
-        self.assertEqual(events, [42])
-        panel.resume()
+        self.assertFalse(panel.intervention.isVisible())
         self.assertTrue(panel.entry.isEnabled())
-        self.assertTrue(bar.isVisible())
-        self.assertEqual(bar.clock.text(), "01:05")
-        panel.need_human(43, "请核实")
-        panel.intervention.stop_button.click()
+        self.assertTrue(panel.notice.isVisible())
+        self.assertEqual(panel.notice.title.text(), "需要你处理")
+        self.assertEqual(panel.notice.body.toPlainText(), "请登录")
         panel.end_takeover()
-        self.assertEqual(events, [42, "stop"])
+        self.assertEqual(events, [])
         self.assertFalse(bar.timer.isActive())
         self.assertFalse(panel.intervention.isVisible())
 
@@ -199,7 +192,6 @@ class OverlayTests(unittest.TestCase):
             result = await runner.device("execute", {"action": "hotkey", "keys": "e"})
             if not result["ok"]:
                 return result["error"]
-            await runner.on_human("等你处理")
             return "验收完成"
 
         def yield_to_target():
@@ -228,17 +220,12 @@ class OverlayTests(unittest.TestCase):
                 QTest.keyClick(panel.entry, Qt.Key_Return)
                 for _ in range(100):
                     QTest.qWait(15)
-                    if panel.intervention.isVisible():
+                    if (not panel.takeover.running and not desktop.held_keys
+                            and panel.notice.isVisible() and panel.notice.body.toPlainText() == "验收完成"):
                         break
-                self.assertTrue(panel.intervention.isVisible())
                 self.assertEqual(posted, [("e", False)])
-                self.assertFalse(panel.notice.isVisible())
                 self.assertFalse(desktop.held_keys)
-                panel.intervention.handled_button.click()
-                for _ in range(100):
-                    QTest.qWait(15)
-                    if not panel.takeover.running and panel.notice.isVisible():
-                        break
+                self.assertFalse(panel.intervention.isVisible())
                 self.assertEqual(panel.notice.body.toPlainText(), "验收完成")
                 self.assertFalse(panel.takeover.running)
                 self.assertEqual(len(posted), 1)

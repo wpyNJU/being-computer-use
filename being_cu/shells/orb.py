@@ -82,9 +82,10 @@ class OrbShell(QWidget):
         elif kind == "keys":
             self.takeover.set_keys(event["label"], event["active"])
         elif kind == "intervention":
-            self._pending = event["request_id"]
-            self.takeover.pause()
-            self.intervention.present(event["reason"])
+            self._pending = None
+            self.takeover.finish()
+            self.intervention.hide()
+            self.notice.present("human", event["reason"])
         elif kind == "resume":
             self._pending = None
             self.intervention.hide()
