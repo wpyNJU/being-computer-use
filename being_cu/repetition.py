@@ -5,8 +5,15 @@ import io
 import re
 import time
 
+from PIL import Image, ImageChops, ImageStat
+
 from .desktop import _keys, _number, scroll_step
 from .diagnostics import trace
+
+
+def _mean_abs_diff(a: Image.Image, b: Image.Image) -> float:
+    means = ImageStat.Stat(ImageChops.difference(a, b)).mean
+    return sum(means) / len(means) if means else 0.0
 
 
 def images_visually_same(
@@ -14,7 +21,7 @@ def images_visually_same(
     after: bytes,
     target_xy: tuple[float, float] | None = None,
 ) -> bool:
-    """Compare two JPEG screenshots perceptually (~0.4ms); falls back to byte equality for non-JPEG buffers."""
+    """Compare two JPEG screenshots perceptually (~0.3ms, pure Pillow); falls back to byte equality for non-JPEG buffers."""
     if before == after:
         return True
     if not (
@@ -25,14 +32,13 @@ def images_visually_same(
     ):
         return False
     try:
-        import numpy as np
-        from PIL import Image
-
-        im1 = Image.open(io.BytesIO(before)).convert("RGB")
-        im2 = Image.open(io.BytesIO(after)).convert("RGB")
-        g1 = np.asarray(im1.resize((160, 90)), dtype=np.float32)
-        g2 = np.asarray(im2.resize((160, 90)), dtype=np.float32)
-        g_diff = float(np.mean(np.abs(g1 - g2)))
+        # Pure Pillow (no lazy numpy import): on Windows, importing numpy/OpenBLAS in a
+        # background thread while a parent-pipe listener holds a synchronous stdin read
+        # deadlocks in libgfortran DllMain (GetFileInformationByHandle vs LdrpLoaderLock).
+        with Image.open(io.BytesIO(before)) as raw1, Image.open(io.BytesIO(after)) as raw2:
+            im1 = raw1.convert("RGB")
+            im2 = raw2.convert("RGB")
+        g_diff = _mean_abs_diff(im1.resize((160, 90)), im2.resize((160, 90)))
         if target_xy is not None:
             w, h = im2.size
             if im1.size != im2.size:
@@ -43,9 +49,7 @@ def images_visually_same(
             ry = max(24, int(round(h * 0.06)))
             box = (max(0, cx - rx), max(0, cy - ry), min(w, cx + rx), min(h, cy + ry))
             if box[2] > box[0] and box[3] > box[1]:
-                r1 = np.asarray(im1.crop(box), dtype=np.float32)
-                r2 = np.asarray(im2.crop(box), dtype=np.float32)
-                r_diff = float(np.mean(np.abs(r1 - r2)))
+                r_diff = _mean_abs_diff(im1.crop(box), im2.crop(box))
                 return r_diff < 2.0 and g_diff < 2.5
         return g_diff < 0.8
     except Exception:

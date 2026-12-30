@@ -1,10 +1,14 @@
 """Repetition signatures use synthetic mapped actions only."""
 
+import builtins
+import io
 import time
 import unittest
 from unittest.mock import patch
 
-from being_cu.repetition import ProgressMonitor, RepetitionDetector
+from PIL import Image, ImageDraw
+
+from being_cu.repetition import ProgressMonitor, RepetitionDetector, images_visually_same
 
 
 class RepetitionTests(unittest.TestCase):
@@ -130,3 +134,35 @@ class ProgressTests(unittest.TestCase):
             self.monitor.frame(b"initial", time.monotonic())
         self.assertFalse(self.monitor.ready.is_set())
         self.assertEqual(self.monitor.unchanged, 0)
+
+
+class VisualDiffTests(unittest.TestCase):
+    @staticmethod
+    def _jpeg(color=(40, 40, 40), patch_box=None, patch_color=(240, 240, 240), quality=85) -> bytes:
+        im = Image.new("RGB", (320, 180), color)
+        if patch_box is not None:
+            ImageDraw.Draw(im).rectangle(patch_box, fill=patch_color)
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=quality)
+        return buf.getvalue()
+
+    def test_pure_pillow_visual_diff_without_importing_numpy(self):
+        base = self._jpeg(quality=85)
+        reencoded = self._jpeg(quality=80)
+        local_change = self._jpeg(patch_box=(150, 80, 175, 105))
+        far_change = self._jpeg(patch_box=(0, 0, 12, 12))
+
+        real_import = builtins.__import__
+
+        def guard_import(name, *args, **kwargs):
+            if name == "numpy" or name.startswith("numpy."):
+                raise AssertionError("images_visually_same must not import numpy")
+            return real_import(name, *args, **kwargs)
+
+        with patch("builtins.__import__", side_effect=guard_import):
+            self.assertTrue(images_visually_same(base, base))
+            self.assertTrue(images_visually_same(base, reencoded, (500.0, 500.0)))
+            self.assertFalse(images_visually_same(base, local_change, (500.0, 500.0)))
+            self.assertTrue(images_visually_same(base, far_change, (500.0, 500.0)))
+            self.assertFalse(images_visually_same(base, self._jpeg(color=(90, 90, 90))))
+            self.assertFalse(images_visually_same(b"raw-a", b"raw-b"))
