@@ -8,6 +8,7 @@ import math
 import os
 import re
 import secrets
+import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -18,6 +19,20 @@ BUILD_ID = "20261222.2231.effect2"
 KEEP_TASKS = 10
 _FILE = re.compile(r"(task|asr)-\d{8}T\d{12}Z-[a-f0-9]{12}\.jsonl")
 _CURRENT = ContextVar("being_trace", default=None)
+_STAMP_LOCK = threading.Lock()
+_LAST_STAMP_US = 0
+
+
+def _next_stamp() -> str:
+    """Return a strictly increasing UTC microsecond stamp (avoids ~15ms clock ties on Windows)."""
+    global _LAST_STAMP_US
+    with _STAMP_LOCK:
+        now_us = time.time_ns() // 1000
+        if now_us <= _LAST_STAMP_US:
+            now_us = _LAST_STAMP_US + 1
+        _LAST_STAMP_US = now_us
+    sec, usec = divmod(now_us, 1_000_000)
+    return datetime.fromtimestamp(sec, timezone.utc).replace(microsecond=usec).strftime("%Y%m%dT%H%M%S%fZ")
 
 # Only locally generated IDs and caller-validated categorical fields may carry strings.
 _ENUMS = {
@@ -70,7 +85,7 @@ class _Writer:
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             if folder.is_symlink():
                 raise OSError("unexpected trace directory")
-            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            stamp = _next_stamp()
             path = folder / f"{prefix}-{stamp}-{secrets.token_hex(6)}.jsonl"
             self.handle = open(path, "x", encoding="utf-8", buffering=1,
                                opener=lambda name, flags: os.open(name, flags, 0o600))
