@@ -24,7 +24,7 @@ SCENE = """scene 可选 playing（仅限电子游戏真正进入可实时操控�
 包含 confidence(0~1)、evidence(画面依据)、directive(给执行方的具体操作指导)。只在 playing 时附可选的
 game_crop [左,上,右,下]，相对全屏归一化到0~1000。
 directive 必须可执行、具体：
-- 操控软件/网页时：写清操作路径、目标位置（尽量附全屏归一化参考坐标 [x,y]，范围 0~1000）和高效快捷键（macOS 用 cmd、Windows 用 ctrl，如聚焦地址栏、切窗口、搜索、回车确认等）。Windows 窗口管理优先用安全快捷键（最小化当前窗口用 win+down，已最大化时按两次；最小化全部窗口用 win+d 或 win+m；打开设置用 win+i；打开资源管理器用 win+e），最小化操作严禁误点窗口最右侧关闭按钮(×)。点击开关、复选框或展开按钮后先确认状态，禁止连续重复点击同一开关导致反复开启关闭。单次操作指令（如“翻到下一页”）完成一次即应停止，勿连续重复触发。
+- 操控软件/网页时：写清操作路径、目标位置（尽量附全屏归一化参考坐标 [x,y]，范围 0~1000）和高效快捷键（macOS 用 cmd、Windows 用 ctrl，如聚焦地址栏、切窗口、搜索、回车确认等）。Windows 窗口管理优先用安全快捷键（最小化当前窗口用 win+down，已最大化时按两次；最小化全部窗口用 win+d 或 win+m；打开设置用 win+i；打开资源管理器用 win+e），最小化操作严禁误点窗口最右侧关闭按钮(×)。严禁使用或要求按 Esc 键（Esc 为用户急停键，会被客户端拦截为 unsupported_key）；关闭弹窗、下拉菜单或取消编辑请改用点击空白处、点击关闭按钮（×）或对应快捷键。点击开关、复选框或展开按钮后先确认状态，禁止连续重复点击同一开关导致反复开启关闭。单次操作指令（如“翻到下一页”）完成一次即应停止，勿连续重复触发。
 - 玩游戏（playing）时：执行方只看裁剪后的游戏画布、看不到页面周边文字。一旦判定 playing，必须在 directive 中重写一份完整的游戏操控指南（不得沿用切游戏前的点菜单指令），写清：①当前局内目标；②具体玩法规则与精确键位（优先提取页面周边的键位说明；未写明时给出候选键位如方向键/WASD、空格/Z/X/上箭头跳跃等并指导试探）；③实时操作节奏（长按/连按/组合键）与当前避障、跳跃、过关或得分策略。
 """
 INTENT = (
@@ -41,7 +41,7 @@ PLAN = (
     + """判断当前目标进展。返回 decision(continue|replan|wait|need_human)、reply(供用户看的进展，没变化留空)。
 比较画面与执行记录，按键成功、动画或计时变化不代表有进展。区分按钮能执行的动作和界面当前状态。重复无效时改变策略，勿重复固定按键。当发现执行方反复点错坐标、在两个页面/标签间来回切换或滚动无效时，必须返回 replan，并在 directive 中明确点名禁止再点刚才无效的坐标或按钮，同时给出正确目标的具体位置与参考坐标 [x,y]（滚动时指明可滚动区域坐标）。仅真正加载中（进度条/白屏/转圈且无可点元素）才用 loading 或 wait；选关、选卡、菜单或有可点按钮时不要用 loading/wait。
 严格依据 timing（单位：秒）与 recent[*].age_s 判断真实耗时，严禁根据 step 步数估算或编造时间（执行方每步仅约 0.2~0.5 秒，几十步可能只过了几秒）。网页或 H5/Unity 游戏正常加载常需 15~30 秒，若 timing.loading_elapsed_s 较短（如不足 20 秒）或刚刷新不久（timing.since_last_reload_s 较短），应耐心返回 wait 等待加载，不要急于刷新或换页；确需刷新时在指令中写明“只刷新一次并等待加载”，刷新后下次规划立即将 directive 改回等待或下一步操作，避免残留刷新指令导致反复刷新。
-优先自主解决问题：遇到窗口不在前台、失焦、被遮挡、误点或当前路径不通时，应先通过 replan 自行切回目标窗口或换不同方案不断尝试；严禁以“步骤太多”“需要实时/精准操作”“自动化工具无法完成”“AI无法可靠完成”“建议用户手动游玩/操作”等任何借口推诿或交还人类——你本身就是实时操控系统，必须全力持续尝试，直到完成或用户主动停止；但遇到登录、验证码、支付、审批/报销/表单提交、下载或安装软件、发消息/建群、删除/覆盖或权限敏感确认时，必须返回 need_human 交还用户。
+优先自主解决问题：遇到窗口不在前台、失焦、被遮挡、误点或当前路径不通时，应先通过 replan 自行切回目标窗口或换不同方案不断尝试；严禁以“步骤太多”“需要实时/精准操作”“自动化工具无法完成”“AI无法可靠完成”“建议用户手动游玩/操作”等任何借口推诿或交还人类——你本身就是实时操控系统，必须全力持续尝试，直到完成或用户主动停止；但遇到登录、验证码、支付、审批/报销/表单提交、下载或安装软件、发消息/建群、删除/覆盖或权限敏感确认时，必须返回 need_human 交还用户。若执行记录持续出现 overlay_blocked，说明目标位置被 Being 助手悬浮窗遮挡或试图操作 Being 自身窗口（客户端禁止操作自身），切勿继续点击该位置；若无法绕开或用户本意就是操作 Being 客户端，返回 need_human 清晰提示用户。
 如有 check，请比较第一张动作前图和最后一张动作后全屏。返回 verification 对象：step、expected（原样抄写）、
 outcome(progress|no_progress|unknown)、target_changed(布尔)、before、after（同一目标元素的前、后可见状态，各用简短文本）、evidence(具体目标差异)。
 只有目标状态确实按预期推进才报 progress，不能把动画、计时或按键反馈当证据。缺失对应图或无法定位时必须 unknown。
@@ -72,6 +72,8 @@ OFFICE_EXTRA_RULES = (
     "严格参考 recent 中每步的 feedback.effect：若上一步点击返回 unchanged，说明未点中或无效，"
     "严禁重复点击同一坐标，应微调坐标、改用快捷键或 zoom；点击开关、复选框或展开按钮后先确认状态，"
     "禁止连续重复点击同一开关导致反复开启关闭。"
+    "禁止发送 Esc 键（Esc 为用户急停键，会被客户端拦截为 unsupported_key）；"
+    "关闭弹窗、菜单或取消编辑请改点空白处、关闭按钮（×）或用其他快捷键。"
 )
 GAME_EXTRA_RULES = (
     "当前处于游戏模式且存在约 400ms 视觉延迟：看到前方弯道、障碍、坑洞或敌人必须提前约半秒转向或起跳，不要等贴脸再操作。"
@@ -122,6 +124,31 @@ def _is_reload_action(action: dict, expected: str = "") -> bool:
 def _is_defeatist_handover(reason: str) -> bool:
     low = (reason or "").lower()
     return any(k in low for k in _DEFEATIST_HANDOVER)
+
+
+def _has_escape_key(action: dict) -> bool:
+    if not isinstance(action, dict):
+        return False
+    raw = action.get("keys", action.get("key"))
+    if isinstance(raw, (list, tuple)):
+        parts = [str(k).strip().lower() for k in raw]
+    elif isinstance(raw, str):
+        parts = [p.strip().lower() for p in raw.replace(",", "+").split("+")]
+    else:
+        return False
+    return any(p in ("esc", "escape") for p in parts)
+
+
+def _rejection_detail(error: str, action: dict, overlay_blocks: int = 0) -> str:
+    if error == "unsupported_key":
+        if _has_escape_key(action):
+            return "Esc 为用户急停键不可发送，请勿再按 Esc，改点空白处、关闭按钮（×）或其他快捷键。"
+        return "该按键不受支持，请改用页面点击或其他常见快捷键。"
+    if error == "overlay_blocked":
+        if overlay_blocks <= 1:
+            return "该位置被 Being 悬浮窗遮挡，悬浮窗已自动避让，可直接重试点击目标；若目标是 Being 窗口自身则不可操作。"
+        return "该位置持续被 Being 悬浮窗遮挡，禁止操作 Being 自身窗口，请改点其他位置或告知用户处理。"
+    return ""
 
 
 def _known(value, choices):
@@ -319,6 +346,7 @@ class Run:
         self.scene.observe(intent, now)
         self.version = self.seq = self.steps = 0
         self.focus_misses = 0
+        self.overlay_blocks = 0
         self.stream_started = None
         self.last_reply = ""
         self.samples = {}
@@ -474,6 +502,7 @@ class Run:
         # The user may have switched apps or left a game. Start from a new full frame.
         self.scene = Scene()
         self.focus_misses = 0
+        self.overlay_blocks = 0
         self.directive = self.last_reply = ""
         self.history.append(dict(action="need_human", reason=reason, effect="user_reported_handled", held_keys=[]))
 
@@ -515,6 +544,7 @@ class Run:
                         os=SYSTEM,
                         model=self.wire.model,
                         fast_model=self.wire.model,
+                        plan_model=getattr(self.wire, "plan_model", None) or self.wire.model,
                         mode=self.scene.mode,
                         max_actions=1,
                         screen_width=frame[1],
@@ -750,6 +780,11 @@ class Run:
 
     def _pause(self, cause):
         trace('progress_pause', trigger=cause, step=self.steps, count=self.guard.attempts)
+        last_err = self.history[-1].get("error", "") if self.history else ""
+        if cause == "correction" and (self.overlay_blocks >= 3 or last_err == "overlay_blocked"):
+            return "need_human", "目标位置持续被 Being 悬浮窗遮挡（助手无法直接操作自身窗口），已暂停，请手动移开悬浮窗或直接在 Being 中操作。"
+        if cause == "correction" and last_err == "unsupported_key":
+            return "need_human", "当前步骤反复触发客户端不支持的按键（如 Esc 急停键），已暂停，请检查画面。"
         return 'need_human', '持续等待或多轮操作仍无法确认进展，已暂停，请检查画面。'
 
     def _recent_ineffective_summary(self):
@@ -812,7 +847,11 @@ class Run:
         if changed:
             return True
         new_reply = bool(reply and reply != prev_reply and d.get("decision") != "done")
-        should_interrupt = d.get('decision') == 'replan' or (d.get('decision') != 'continue' and (self.directive != old or new_reply))
+        should_interrupt = (
+            d.get("decision") == "replan"
+            or self.directive != old
+            or (d.get("decision") != "continue" and new_reply)
+        )
         if should_interrupt:
             hint = self._compose_hint(d, reply if new_reply else "")
             if hint:
@@ -983,41 +1022,65 @@ class Run:
         record = _numbers(action, ("x", "y", "x2", "y2", "delta_x", "delta_y", "duration_ms"))
         if "keys" in action:
             record["keys"] = action["keys"]
+        err = "" if ok else str(result.get("error") or "")
+        if err == "overlay_blocked":
+            self.overlay_blocks += 1
+        elif ok and not observed and act != "key_up":
+            self.overlay_blocks = 0
+        detail = _rejection_detail(err, action, self.overlay_blocks) if not ok else ""
         now_ts = time.monotonic()
-        self.history.append(
-            dict(
-                record,
-                action=act,
-                effect=effect,
-                held_keys=result.get("held_keys", []),
-                error=result.get("error", ""),
-            )
+        hist_entry = dict(
+            record,
+            action=act,
+            effect=effect,
+            held_keys=result.get("held_keys", []),
+            error=err,
         )
+        if detail:
+            hist_entry["detail"] = detail
+        self.history.append(hist_entry)
         self._history_ts.append(now_ts)
         record = self.history[-1]
         record.update(step=self.steps, expected=text(raw, 'expected', 240) or text(raw, 'expected_effect', 240))
+        transient_overlay_avoid = err == "overlay_blocked" and self.overlay_blocks == 1
         if ok:
             if not observed and _is_reload_action(action, record["expected"]):
                 self.last_reload_at = now_ts
             self.guard.ack(action, record, before, self.scene.mode, self.steps, now_ts)
-        elif result.get("error") != "overlay_focused":
+        elif err != "overlay_focused" and not transient_overlay_avoid:
             self.guard.denied += 1
         checking = self.monitor.ready.is_set()
-        self.monitor.observe(action, result, record, before=before, mode=self.scene.mode, step=self.steps,
-                             seq=info.get('frame_seq', self.seq))
+        if not ok and err == "overlay_blocked" and self.overlay_blocks >= 3:
+            self.monitor._request(
+                dict(reason='overlay_blocked', count=self.overlay_blocks),
+                self.steps,
+                info.get('frame_seq', self.seq),
+            )
+        elif not ok and err == "unsupported_key" and _has_escape_key(action):
+            self.monitor._request(
+                dict(reason='unsupported_key', count=1, key='esc'),
+                self.steps,
+                info.get('frame_seq', self.seq),
+            )
+        if not transient_overlay_avoid:
+            self.monitor.observe(action, result, record, before=before, mode=self.scene.mode, step=self.steps,
+                                 seq=info.get('frame_seq', self.seq))
         if not checking and self.monitor.ready.is_set():
             if self.scene.mode != "game":
                 self._settle_until = max(self._settle_until, time.monotonic() + 0.16)
             signal = self.monitor.trigger
             # Game controls are advisory unless explicitly assessed as ineffective.
             if signal['reason'] == 'failures':
-                if result.get('error') not in ('target_not_focused', 'overlay_focused'):
+                if err not in ('target_not_focused', 'overlay_focused') and not transient_overlay_avoid:
                     self.guard.hold([self.guard.signature(action)])
-            elif self.scene.mode != 'game' or record['expected']:
+            elif signal['reason'] not in ('overlay_blocked', 'unsupported_key') and (self.scene.mode != 'game' or record['expected']):
                 self.guard.hold(self.monitor.signatures[-signal.get('period', 1):])
         delivered = False
+        ack_payload = {**result, **ack, 'executed': ok and not observed, 'effect': effect}
+        if detail:
+            ack_payload['detail'] = detail
         try:
-            await ws.send_json({**result, **ack, 'executed': ok and not observed, 'effect': effect})
+            await ws.send_json(ack_payload)
             delivered = True
         finally:
             record['ack_delivered'] = delivered
@@ -1025,9 +1088,9 @@ class Run:
                   **info, **_numbers(result, ('px', 'py')),
                   held_count=len(held) if isinstance(held, (list, tuple)) else 0,
                   remaining_ms=max((n for n in durations if type(n) is int and 0 <= n <= 3000), default=0))
-        if not ok and result.get("error") == "overlay_focused":
+        if not ok and err == "overlay_focused":
             return None
-        if not ok and result.get("error") == "target_not_focused":
+        if not ok and err == "target_not_focused":
             self.focus_misses += 1
             if self.focus_misses >= 3:
                 self.monitor._request(dict(reason='target_not_focused', count=self.focus_misses), self.steps, self.seq)
@@ -1095,35 +1158,58 @@ class Run:
         record = _numbers(action, ("x", "y", "x2", "y2", "delta_x", "delta_y", "duration_ms"))
         if "keys" in action:
             record["keys"] = action["keys"]
+        err = "" if ok else str(result.get("error") or "")
+        if err == "overlay_blocked":
+            self.overlay_blocks += 1
+        elif ok and not observed and act != "key_up":
+            self.overlay_blocks = 0
+        detail = _rejection_detail(err, action, self.overlay_blocks) if not ok else ""
         now_ts = time.monotonic()
-        self.history.append(
-            dict(
-                record,
-                action=act,
-                effect=effect,
-                held_keys=result.get("held_keys", []),
-                error=result.get("error", ""),
-            )
+        hist_entry = dict(
+            record,
+            action=act,
+            effect=effect,
+            held_keys=result.get("held_keys", []),
+            error=err,
         )
+        if detail:
+            hist_entry["detail"] = detail
+        self.history.append(hist_entry)
         self._history_ts.append(now_ts)
         record = self.history[-1]
         record.update(step=self.steps, expected=text(raw, 'expected', 240) or text(raw, 'expected_effect', 240))
+        transient_overlay_avoid = err == "overlay_blocked" and self.overlay_blocks == 1
         if ok:
             if not observed and _is_reload_action(action, record["expected"]):
                 self.last_reload_at = now_ts
             self.guard.ack(action, record, before, self.scene.mode, self.steps, now_ts)
-        elif result.get("error") != "overlay_focused":
+        elif err != "overlay_focused" and not transient_overlay_avoid:
             self.guard.denied += 1
-        self.monitor.observe(action, result, record, before=before, mode=self.scene.mode, step=self.steps,
-                             seq=info.get('frame_seq', self.seq))
+        if not ok and err == "overlay_blocked" and self.overlay_blocks >= 3:
+            self.monitor._request(
+                dict(reason="overlay_blocked", count=self.overlay_blocks),
+                self.steps,
+                info.get("frame_seq", self.seq),
+            )
+        elif not ok and err == "unsupported_key" and _has_escape_key(action):
+            self.monitor._request(
+                dict(reason="unsupported_key", count=1, key="esc"),
+                self.steps,
+                info.get("frame_seq", self.seq),
+            )
+        if not transient_overlay_avoid:
+            self.monitor.observe(action, result, record, before=before, mode=self.scene.mode, step=self.steps,
+                                 seq=info.get('frame_seq', self.seq))
         item_result = dict(
             ok=ok,
             executed=ok and not observed,
             effect=effect,
             held_keys=result.get("held_keys", []),
             remaining_ms=result.get("remaining_ms", {}),
-            error=result.get("error", ""),
+            error=err,
         )
+        if detail:
+            item_result["detail"] = detail
         trace(
             "action_ack",
             step=self.steps,
@@ -1135,7 +1221,7 @@ class Run:
             remaining_ms=max((n for n in durations if type(n) is int and 0 <= n <= 3000), default=0),
         )
         if not ok:
-            if result.get("error") == "target_not_focused":
+            if err == "target_not_focused":
                 self.focus_misses += 1
                 if self.focus_misses >= 3:
                     self.monitor._request(dict(reason="target_not_focused", count=self.focus_misses), self.steps, self.seq)

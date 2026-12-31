@@ -416,6 +416,8 @@ class Desktop:
             self._check_point(start)
         if kind == "scroll":
             self._mouse.scroll(dx, dy)
+            # Wait briefly for scroll animation / compositor flush so next frame reflects real movement.
+            time.sleep(0.15)
         elif kind == "drag":
             button = self._buttons["left"]
             self._mouse.press(button)

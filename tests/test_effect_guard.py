@@ -268,3 +268,55 @@ class Effects(IsolatedAsyncioTestCase):
             self.assertIn('effect_verified', data)
             self.assertNotIn('private', data)
             self.assertNotIn('target panel', data)
+
+    async def test_continue_with_new_directive_interrupts_fast_brain(self):
+        r = self.run_task
+        r.directive = '双击桌面上的费用中心.html'
+        # Same directive on continue -> no unnecessary interrupt
+        await r._guidance(self.ws, dict(decision='continue', directive='双击桌面上的费用中心.html'))
+        interrupts = [c.args[0] for c in self.ws.send_json.await_args_list if c.args[0].get('type') == 'interrupt']
+        self.assertEqual(len(interrupts), 0)
+        # New stage directive on continue -> MUST push updated directive to fast brain
+        await r._guidance(self.ws, dict(decision='continue', reply='费用中心已打开', directive='打开行程记录.txt查看两趟车凭证'))
+        interrupts = [c.args[0] for c in self.ws.send_json.await_args_list if c.args[0].get('type') == 'interrupt']
+        self.assertEqual(len(interrupts), 1)
+        self.assertIn('打开行程记录.txt查看两趟车凭证', interrupts[-1]['hint'])
+
+    async def test_overlay_blocked_first_transient_and_repeated_escalates(self):
+        r = self.run_task
+        self.device.return_value = dict(ok=False, error='overlay_blocked')
+        ack1 = await self.fire()
+        self.assertEqual(ack1['effect'], 'rejected')
+        self.assertIn('悬浮窗', ack1.get('detail', ''))
+        # 1st overlay_blocked triggers avoid_pointer on UI, so it should not burn denied budget or hold the target.
+        self.assertEqual(r.guard.denied, 0)
+        self.assertFalse(r.guard.rejects(self.click))
+        self.assertEqual(r.overlay_blocks, 1)
+        # Repeated overlay_blocked escalates and produces a clear pause message.
+        await self.fire()
+        await self.fire()
+        self.assertEqual(r.overlay_blocks, 3)
+        self.assertEqual(r.guard.denied, 2)
+        self.assertTrue(r.monitor.ready.is_set())
+        self.assertEqual(r.monitor.trigger['reason'], 'overlay_blocked')
+        outcome, reason = r._pause('correction')
+        self.assertEqual(outcome, 'need_human')
+        self.assertIn('悬浮窗', reason)
+        # A subsequent successful click resets overlay_blocks.
+        self.device.return_value = dict(ok=True)
+        await self.fire()
+        self.assertEqual(r.overlay_blocks, 0)
+
+    async def test_unsupported_esc_key_gives_detail_and_wakes_slow_brain(self):
+        r = self.run_task
+        self.device.return_value = dict(ok=False, error='unsupported_key')
+        ack = await self.fire(dict(action='hotkey', keys='esc'))
+        self.assertEqual(ack['effect'], 'rejected')
+        self.assertIn('Esc', ack.get('detail', ''))
+        self.assertIn('Esc', r.history[-1].get('detail', ''))
+        self.assertTrue(r.monitor.ready.is_set())
+        self.assertEqual(r.monitor.trigger['reason'], 'unsupported_key')
+        self.assertEqual(r.monitor.trigger['key'], 'esc')
+        outcome, reason = r._pause('correction')
+        self.assertEqual(outcome, 'need_human')
+        self.assertIn('Esc', reason)

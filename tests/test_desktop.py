@@ -134,6 +134,12 @@ class DesktopTests(unittest.TestCase):
         self.mouse.scroll.assert_called_with(0, -30 if sys.platform == "darwin" else -10)
         self.assertEqual(self.action("scroll", delta_y=5000)["error"], "out_of_range")
 
+    def test_scroll_waits_for_animation_settle(self):
+        with patch("being_cu.desktop.time.sleep") as mock_sleep:
+            self.assertTrue(self.action("scroll", delta_y=500)["ok"])
+        self.mouse.scroll.assert_called_once_with(0, 20 if sys.platform == "darwin" else 5)
+        mock_sleep.assert_any_call(0.15)
+
     def test_overlay_rejected_at_windows_dpi(self):
         self.d.blocked_rect = (300, 190, 50, 30)
         self.d.scale = 2

@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from .config import (
-    ASR_WS_EXAMPLE, UserError, being_asr_id, being_cua_id, normalized, parse_being_link, resolve_asr_model,
+    ASR_WS_EXAMPLE, DEFAULTS, UserError, being_asr_id, being_cua_id, normalized, parse_being_link, resolve_asr_model,
 )
 from .diagnostics import KEEP_TASKS
 from .notices import Intervention, Notice, TakeoverBar
@@ -504,10 +504,14 @@ class Overlay(QWidget):
         else:
             self._set_custom_endpoints(False)
         self.allow.setChecked(self._settings.get("control_enabled", False))
-        midx = self.model_combo.findData(self._settings.get("model", "qwen4-35b-a3b"))
-        self.model_combo.setCurrentIndex(midx if midx >= 0 else 0)
-        pidx = self.plan_model_combo.findData(self._settings.get("plan_model", "deepseek-v4.1-flash"))
-        self.plan_model_combo.setCurrentIndex(pidx if pidx >= 0 else 1)
+        midx = self.model_combo.findData(self._settings.get("model", DEFAULTS["model"]))
+        if midx < 0:
+            midx = max(0, self.model_combo.findData(DEFAULTS["model"]))
+        self.model_combo.setCurrentIndex(midx)
+        pidx = self.plan_model_combo.findData(self._settings.get("plan_model", DEFAULTS["plan_model"]))
+        if pidx < 0:
+            pidx = max(0, self.plan_model_combo.findData(DEFAULTS["plan_model"]))
+        self.plan_model_combo.setCurrentIndex(pidx)
         idx = self.thinking.findData(self._settings.get("thinking", "off"))
         self.thinking.setCurrentIndex(idx if idx >= 0 else 0)
         ridx = self.resolution.findData(self._settings.get("resolution", "high"))
@@ -626,7 +630,12 @@ class Overlay(QWidget):
             if window.isVisible() and window.frameGeometry().contains(x, y):
                 area = window.screen().availableGeometry()
                 left = window.geometry().center().x() > area.center().x()
-                window.move(area.left() + 12 if left else area.right() - window.width() - 11, window.y())
+                new_x = area.left() + 12 if left else area.right() - window.width() - 11
+                window.move(new_x, window.y())
+                if window.frameGeometry().contains(x, y):
+                    top = window.geometry().center().y() > area.center().y()
+                    new_y = area.top() + 12 if top else area.bottom() - window.height() - 11
+                    window.move(new_x, new_y)
 
     def _submit(self):
         text = self.entry.text().strip()

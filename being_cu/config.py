@@ -24,7 +24,7 @@ _ASR_ROUTE = re.compile(re.escape(ASR_WS_EXAMPLE).replace(re.escape("{being_id}"
 MODEL_CHOICES = ("qwen4-35b-a3b", "deepseek-v4.1-flash", "qwen4-cua-grpo")
 PLAN_MODEL_CHOICES = MODEL_CHOICES
 DEFAULTS = {
-    "model": "qwen4-35b-a3b", "plan_model": "deepseek-v4.1-flash", "fast_url": "", "fast_key": "", "control_enabled": False,
+    "model": "qwen4-cua-grpo", "plan_model": "qwen4-35b-a3b", "fast_url": "", "fast_key": "", "control_enabled": False,
     "asr_url": ASR_WS_EXAMPLE, "asr_key": "", "asr_model": ASR_WS_MODEL, "thinking": "off",
     "resolution": "high",
 }
