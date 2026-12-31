@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Required on Intel x86_64 macOS under Hardened Runtime so Apple libffi
+         (used by PyObjC / ctypes / cffi closures) does not fail mmap(PROT_EXEC)
+         and spin in dlmmap_locked creating/writing/unlinking temp files forever. -->
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+    <!-- Required for dynamic executable code pages / JIT under Hardened Runtime. -->
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+    <!-- Required so PyInstaller-bundled C extensions and dylibs load cleanly
+         under Hardened Runtime. -->
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+    <!-- Required for microphone capture (CoreAudio / sounddevice) under Hardened Runtime. -->
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+</dict>
+</plist>

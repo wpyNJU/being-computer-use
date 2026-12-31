@@ -110,8 +110,11 @@ python -m PyInstaller --noconfirm Being.spec
 
 打包需要在目标操作系统上运行，输出在 `dist/`。
 
-### macOS 本地开发更新
+### macOS 本地开发更新与 Hardened Runtime 签名
 
-在有 Apple Development 证书的 Mac 上，请退出小窗，在完成上述依赖安装后执行 `./build-local-macos.command`。该脚本先打包、签名并检查启动，再替换 `dist/Being.app`。只有一张有效的开发证书时会自动选择它。有多张时通过环境变量 `BEING_SIGN_IDENTITY` 指定要沿用的证书指纹。请固定使用同一证书和包标识，避免更新后旧授权失效。
+在有 Apple Development 证书的 Mac 上，请退出小窗，在完成上述依赖安装后执行 `./build-local-macos.command`。该脚本先打包、带 [macos/entitlements.plist](macos/entitlements.plist) 签名、校验权限与 `--smoke-test`（含 Intel x86_64 下 PyObjC / `libffi` 闭包自检），再替换 `dist/Being.app`。只有一张有效的开发证书时会自动选择它。有多张时通过环境变量 `BEING_SIGN_IDENTITY` 指定要沿用的证书指纹。请固定使用同一证书和包标识，避免更新后旧授权失效。
+
+- **发行/公证（Hardened Runtime `--options runtime`）必须签入 [macos/entitlements.plist](macos/entitlements.plist)**：其中 `com.apple.security.cs.allow-unsigned-executable-memory` 对 **Intel x86_64 macOS** 至关重要；若缺失该权限，`PyObjC` 在启动导入阶段调用 Apple 系统 `libffi` 分配可执行闭包会触发 `dlmmap_locked` 死循环，导致进程卡死并持续刷写临时文件。本地验证 Hardened Runtime 可执行 `BEING_HARDENED_RUNTIME=1 ./build-local-macos.command`。
+- **外部宿主拉起（如 Portal Desktop 内嵌）**：可传入 `--parent-pid <PID>`（或环境变量 `BEING_PARENT_PID`），在宿主退出时自动回收子进程；同时宿主侧仍应对启动阶段设置超时并在超时时 `SIGKILL` 兜底，防止底层 C 扩展阻塞导致孤儿进程滞留。
 
 临时签名与开发证书签名的应用身份不同。首次切换时，若系统开关与应用实际检测的结果不一致，请核对完整路径，移除该应用的旧授权条目，再添加本次构建的 `dist/Being.app` 并重启。请勿更改其他同名应用的权限。

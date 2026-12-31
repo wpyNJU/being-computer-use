@@ -10,7 +10,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        include:
+          - os: windows-latest
+            artifact_name: Being-Windows
+            archive_name: Being-Windows.zip
+          - os: macos-latest
+            artifact_name: Being-macOS
+            archive_name: Being-macOS.zip
+          - os: macos-15-intel
+            artifact_name: Being-macOS-x86_64
+            archive_name: Being-macOS-x86_64.zip
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -22,6 +31,25 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
       - run: python -m PyInstaller --noconfirm Being.spec
+      - name: Sign macOS bundle with Hardened Runtime and verify entitlements
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          entitlements="$PWD/macos/entitlements.plist"
+          test -f "$entitlements"
+          /usr/bin/codesign --force --options runtime --entitlements "$entitlements" --sign - dist/Being.app
+          /usr/bin/codesign --verify --deep --strict dist/Being.app
+          sig_info="$(/usr/bin/codesign -dv --verbose=4 dist/Being.app 2>&1)"
+          printf '%s\n' "$sig_info" | grep -Eq 'flags=0x[0-9a-f]+\([^)]*runtime'
+          ent_out="$(/usr/bin/codesign -d --entitlements :- dist/Being.app 2>/dev/null || true)"
+          for required in \
+            com.apple.security.cs.allow-unsigned-executable-memory \
+            com.apple.security.cs.allow-jit \
+            com.apple.security.cs.disable-library-validation \
+            com.apple.security.device.audio-input; do
+            printf '%s\n' "$ent_out" | grep -q "$required" || { echo "Missing entitlement: $required"; exit 1; }
+          done
       - name: Check packaged application startup
         shell: python
         env:
@@ -29,13 +57,13 @@ jobs:
         run: |
           import subprocess, sys
           app = "dist/Being/Being.exe" if sys.platform == "win32" else "dist/Being.app/Contents/MacOS/Being"
-          subprocess.run([app, "--smoke-test"], check=True, timeout=60)
+          subprocess.run([app, "--smoke-test"], check=True, timeout=30)
       - if: runner.os == 'macOS'
-        run: ditto -c -k --sequesterRsrc --keepParent dist/Being.app dist/Being-macOS.zip
+        run: ditto -c -k --sequesterRsrc --keepParent dist/Being.app "dist/${{ matrix.archive_name }}"
       - if: runner.os == 'Windows'
-        run: Compress-Archive -Path dist/Being -DestinationPath dist/Being-Windows.zip
+        run: Compress-Archive -Path dist/Being -DestinationPath "dist/${{ matrix.archive_name }}"
       - uses: actions/upload-artifact@v4
         with:
-          name: Being-${{ runner.os }}
-          path: dist/*.zip
+          name: ${{ matrix.artifact_name }}
+          path: dist/${{ matrix.archive_name }}
           if-no-files-found: error

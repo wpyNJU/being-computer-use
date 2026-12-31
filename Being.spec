@@ -13,7 +13,8 @@ a = Analysis(["launcher.py"], hiddenimports=hidden, datas=datas,
              excludes=["PySide6.QtWebEngineCore", "PySide6.QtQml", "PySide6.QtQuick"])
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="Being",
-          console=False, debug=False, upx=False, icon="docs/being.png")
+          console=False, debug=False, upx=False, icon="docs/being.png",
+          entitlements_file="macos/entitlements.plist" if mac else None)
 dist = COLLECT(exe, a.binaries, a.datas, upx=False, name="Being")
 if mac:
     app = BUNDLE(dist, name="Being.app", icon="docs/being.png",

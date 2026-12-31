@@ -116,15 +116,21 @@ class IPCServer:
             self._site = None
 
 
-async def serve_headless(engine: Engine, *, port: int = 8765, token: str | None = None) -> None:
+async def serve_headless(
+    engine: Engine,
+    *,
+    port: int = 8765,
+    token: str | None = None,
+    stop_event: asyncio.Event | None = None,
+) -> None:
     """Run Engine with no local UI, serving external shells over localhost WebSocket."""
     server = IPCServer(engine, port=port, token=token)
     url = await server.start()
     engine.start()
     print(json.dumps({"event": "ipc_ready", "url": url, "port": server.bound_port}, ensure_ascii=False), flush=True)
-    stop_event = asyncio.Event()
+    done = stop_event if stop_event is not None else asyncio.Event()
     try:
-        await stop_event.wait()
+        await done.wait()
     except (asyncio.CancelledError, KeyboardInterrupt):
         pass
     finally:
